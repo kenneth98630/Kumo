@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct HomeRadarView: View {
     @ObservedObject var viewModel: RadarViewModel
@@ -9,6 +10,7 @@ struct HomeRadarView: View {
     @State private var showDestinationPicker = false
     @State private var showPinnedRoutes = false
     @State private var editingDestination: SavedDestination? = nil
+    @State private var syncCodeCopied: Bool = false
 
     private var tokens: ThemeTokens {
         ThemeTokens.resolve(preference: viewModel.preferences.theme, systemScheme: systemScheme)
@@ -118,9 +120,26 @@ struct HomeRadarView: View {
         } else if let snapshot = viewModel.snapshot, !snapshot.candidates.isEmpty {
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    // Subtle quick-action bar for Pinned Routes
-                    HStack {
-                        if let banner = snapshot.statusMessage {
+                    // Subtle quick-action bar for Pinned Routes (+ Free Sideload Widget Sync Code pill when C:NIL)
+                    HStack(spacing: 8) {
+                        if !AppGroupStore.shared.isAppGroupAvailable {
+                            Button {
+                                copyWidgetSyncCode()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: syncCodeCopied ? "checkmark" : "square.on.square")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(syncCodeCopied ? "已複製配置碼" : "小組件配置碼")
+                                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                                }
+                                .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+                                .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        } else if let banner = snapshot.statusMessage {
                             Text(banner)
                                 .font(.system(.caption, design: .rounded, weight: .medium))
                                 .foregroundStyle(tokens.textSecondary)
@@ -252,6 +271,16 @@ struct HomeRadarView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func copyWidgetSyncCode() {
+        guard let code = AppGroupStore.shared.generateSyncCode() else { return }
+        UIPasteboard.general.string = code
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        syncCodeCopied = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+            syncCodeCopied = false
+        }
     }
 
     private func footerStatusLine(snapshot: RadarSnapshot) -> some View {

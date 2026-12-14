@@ -72,17 +72,71 @@ final class BusIndexStore {
         self.dbURL = AppGroupStore.shared.sqliteDatabaseURL
     }
 
-    var hasLocalIndex: Bool {
-        FileManager.default.fileExists(atPath: dbURL.path)
+    /// Returns the bundled read-only `bus_index.sqlite` inside `Bundle.main` or the host `.app` bundle.
+    private var bundledDatabaseURL: URL? {
+        if let direct = Bundle.main.url(forResource: "bus_index", withExtension: "sqlite") {
+            return direct
+        }
+        if Bundle.main.bundleURL.pathExtension == "appex" {
+            let hostURL = Bundle.main.bundleURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            if let hostBundle = Bundle(url: hostURL),
+               let hostDB = hostBundle.url(forResource: "bus_index", withExtension: "sqlite") {
+                return hostDB
+            }
+        }
+        return nil
     }
 
-    func readMetadata() -> IndexMetadata? {
-        guard hasLocalIndex else { return nil }
+    /// Resolves the active readable database URL (prefers user-synced writable DB, falls back to bundled DB).
+    private func resolveReadableDatabase() -> (url: URL, isImmutableBundle: Bool)? {
+        if FileManager.default.fileExists(atPath: dbURL.path) {
+            return (dbURL, false)
+        }
+        if let bundled = bundledDatabaseURL, FileManager.default.fileExists(atPath: bundled.path) {
+            return (bundled, true)
+        }
+        return nil
+    }
+
+    /// Opens the active SQLite database safely for reading.
+    /// Bundled databases MUST be opened with `?immutable=1` + `SQLITE_OPEN_URI` to prevent `SQLITE_CANTOPEN`
+    /// when SQLite attempts to create lock/journal files inside a read-only iOS app bundle.
+    private func openReadOnlyDatabase() -> OpaquePointer? {
+        guard let target = resolveReadableDatabase() else { return nil }
         var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+        let rc: Int32
+        if target.isImmutableBundle {
+            let encodedPath = target.url.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target.url.path
+            let uri = "file://\(encodedPath)?immutable=1"
+            rc = sqlite3_open_v2(
+                uri,
+                &db,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_FULLMUTEX,
+                nil
+            )
+        } else {
+            rc = sqlite3_open_v2(
+                target.url.path,
+                &db,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
+                nil
+            )
+        }
+        if rc != SQLITE_OK {
             if let db { sqlite3_close(db) }
             return nil
         }
+        return db
+    }
+
+    var hasLocalIndex: Bool {
+        resolveReadableDatabase() != nil
+    }
+
+    func readMetadata() -> IndexMetadata? {
+        guard let db = openReadOnlyDatabase() else { return nil }
         defer { sqlite3_close(db) }
 
         var values: [String: String] = [:]
@@ -319,12 +373,7 @@ final class BusIndexStore {
 
     // MARK: - Pure Local SQLite Search for Pinned Routes
     func routeRecord(forKey routeKey: String) -> BusRouteRecord? {
-        guard hasLocalIndex else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            return nil
-        }
+        guard let db = openReadOnlyDatabase() else { return nil }
         defer { sqlite3_close(db) }
 
         let sql = "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE route_key = ? LIMIT 1;"
@@ -349,12 +398,7 @@ final class BusIndexStore {
         excludeRouteNo: String? = nil,
         limit: Int = 40
     ) -> [TransferRouteSuggestion] {
-        guard hasLocalIndex else { return [] }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            return []
-        }
+        guard let db = openReadOnlyDatabase() else { return [] }
         defer { sqlite3_close(db) }
 
         let nearbyStops = queryNearbyStops(db: db, around: point, radiusMeters: radiusMeters)
@@ -464,12 +508,7 @@ final class BusIndexStore {
     }
 
     func searchRoutes(query: String, limit: Int = 40) -> [BusRouteRecord] {
-        guard hasLocalIndex else { return [] }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            return []
-        }
+        guard let db = openReadOnlyDatabase() else { return [] }
         defer { sqlite3_close(db) }
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -520,12 +559,7 @@ final class BusIndexStore {
     }
 
     func stopsForRoute(_ route: BusRouteRecord) -> [RouteStopOption] {
-        guard hasLocalIndex else { return [] }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            return []
-        }
+        guard let db = openReadOnlyDatabase() else { return [] }
         defer { sqlite3_close(db) }
 
         func loadStops(for co: BusOperator) -> [(seq: Int, stop: BusStopRecord)] {
@@ -597,13 +631,7 @@ final class BusIndexStore {
         radiusMeters: Double,
         blockedRoutes: Set<String>
     ) throws -> [DirectRouteMatch] {
-        guard hasLocalIndex else { throw BusIndexError.indexNotReady }
-
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            throw BusIndexError.databaseOpenFailed
-        }
+        guard let db = openReadOnlyDatabase() else { throw BusIndexError.indexNotReady }
         defer { sqlite3_close(db) }
 
         let originStops = queryNearbyStops(db: db, around: origin, radiusMeters: radiusMeters)
@@ -738,13 +766,7 @@ final class BusIndexStore {
         blockedRoutes: Set<String>,
         maxResults: Int = 6
     ) throws -> [TransferRouteMatch] {
-        guard hasLocalIndex else { throw BusIndexError.indexNotReady }
-
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
-            if let db { sqlite3_close(db) }
-            throw BusIndexError.databaseOpenFailed
-        }
+        guard let db = openReadOnlyDatabase() else { throw BusIndexError.indexNotReady }
         defer { sqlite3_close(db) }
 
         let originStops = queryNearbyStops(db: db, around: origin, radiusMeters: radiusMeters)

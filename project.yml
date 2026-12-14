@@ -25,6 +25,10 @@ targets:
         excludes:
           - Info.plist
           - TransitApp.entitlements
+          - Resources
+      - path: TransitApp/Resources/bus_index.sqlite
+        buildPhase: resources
+        optional: true
       - path: Shared
     settings:
       base:

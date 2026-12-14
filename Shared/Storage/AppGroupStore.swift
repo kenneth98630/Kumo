@@ -1,5 +1,12 @@
 import Foundation
 
+enum SyncCodeApplyResult {
+    case empty
+    case unchanged
+    case applied
+    case invalid
+}
+
 final class AppGroupStore {
     static let shared = AppGroupStore()
 
@@ -18,6 +25,7 @@ final class AppGroupStore {
         static let snapshot = "radar.snapshot.v1"
         static let lastLocation = "radar.lastLocation.v1"
         static let diagnostics = "radar.diagnostics.v1"
+        static let lastSyncCodeHash = "radar.lastSyncCodeHash.v1"
     }
 
     private enum Files {
@@ -76,11 +84,63 @@ final class AppGroupStore {
     }
 
     /// Compact 1-line diagnostic tail for Widget empty states (e.g. `G:4K89 · C:OK · D:2`)
-    var widgetDiagnosticTag: String {
+    func widgetDiagnosticTag(syncStatus: SyncCodeApplyResult? = nil, dbReady: Bool = true) -> String {
+        var parts: [String] = []
+        if syncStatus == .invalid {
+            parts.append("CODE:ERR")
+        }
+        if !dbReady {
+            parts.append("DB:ERR")
+        }
         let tail = String(resolvedAppGroupID.suffix(6))
         let cFlag = isAppGroupAvailable ? "OK" : "NIL"
         let dCount = loadDestinations().count
-        return "G:\(tail) · C:\(cFlag) · D:\(dCount)"
+        parts.append("G:\(tail)")
+        parts.append("C:\(cFlag)")
+        parts.append("D:\(dCount)")
+        return parts.joined(separator: " · ")
+    }
+
+    /// Generates a compact `KUMO1:...` sync code for free-sideloaded widgets when App Group is unavailable.
+    func generateSyncCode() -> String? {
+        WidgetSyncCode.encode(
+            destinations: loadDestinations(),
+            pinnedRoutes: loadPinnedRoutes(),
+            preferences: loadPreferences()
+        )
+    }
+
+    /// Decodes and caches a pasted `KUMO1:...` sync code into the Widget's shared extension sandbox.
+    /// Uses SHA256 hash deduplication so later `CycleDestinationIntent` switches are never overwritten.
+    @discardableResult
+    func applySyncCodeIfChanged(_ rawCode: String?) -> SyncCodeApplyResult {
+        guard let rawCode else { return .empty }
+        let cleaned = rawCode.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !cleaned.isEmpty else { return .empty }
+
+        let hash = WidgetSyncCode.sha256Hex(cleaned)
+        if defaults.string(forKey: Keys.lastSyncCodeHash) == hash {
+            return .unchanged
+        }
+
+        guard let payload = WidgetSyncCode.decode(cleaned) else {
+            return .invalid
+        }
+
+        saveDestinations(payload.d, source: "SyncCode")
+        savePinnedRoutes(payload.p, source: "SyncCode")
+
+        var prefs = loadPreferences()
+        prefs.theme = payload.t
+        prefs.walkRadiusMeters = payload.r
+        prefs.sortStrategy = payload.s
+        prefs.blockedRoutes = payload.b
+        prefs.activeDestinationID = payload.a ?? payload.d.first?.id
+        prefs.autoSwitchByTime = false
+        savePreferences(prefs, source: "SyncCode")
+
+        defaults.set(hash, forKey: Keys.lastSyncCodeHash)
+        return .applied
     }
 
     // MARK: - Sideloadly / SideStore / Xcode Dynamic App Group Discovery

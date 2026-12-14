@@ -9,84 +9,119 @@ struct RadarWidgetEntry: TimelineEntry {
     let diagnosticTag: String
 }
 
-struct RadarTimelineProvider: TimelineProvider {
+struct RadarTimelineProvider: AppIntentTimelineProvider {
+    typealias Entry = RadarWidgetEntry
+    typealias Intent = KumoWidgetConfigurationIntent
+
     func placeholder(in context: Context) -> RadarWidgetEntry {
         RadarWidgetEntry(
             date: Date(),
             snapshot: Self.sampleSnapshot(now: Date()),
             themePreference: AppGroupStore.shared.loadPreferences().theme,
-            diagnosticTag: AppGroupStore.shared.widgetDiagnosticTag
+            diagnosticTag: ""
         )
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (RadarWidgetEntry) -> Void) {
+    func snapshot(for configuration: KumoWidgetConfigurationIntent, in context: Context) async -> RadarWidgetEntry {
         let now = Date()
+        let syncStatus = AppGroupStore.shared.applySyncCodeIfChanged(configuration.syncCode)
         let prefs = AppGroupStore.shared.loadPreferences()
         let cached = AppGroupStore.shared.loadSnapshot() ?? Self.sampleSnapshot(now: now)
-        completion(RadarWidgetEntry(
+        let diag = AppGroupStore.shared.widgetDiagnosticTag(
+            syncStatus: syncStatus,
+            dbReady: BusIndexStore.shared.hasLocalIndex
+        )
+        return RadarWidgetEntry(
             date: now,
             snapshot: cached,
             themePreference: prefs.theme,
-            diagnosticTag: AppGroupStore.shared.widgetDiagnosticTag
-        ))
+            diagnosticTag: diag
+        )
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<RadarWidgetEntry>) -> Void) {
-        Task {
-            let now = Date()
-            let prefs = AppGroupStore.shared.loadPreferences()
-            let diagTag = AppGroupStore.shared.widgetDiagnosticTag
+    func timeline(for configuration: KumoWidgetConfigurationIntent, in context: Context) async -> Timeline<RadarWidgetEntry> {
+        let now = Date()
+        let syncStatus = AppGroupStore.shared.applySyncCodeIfChanged(configuration.syncCode)
+        let prefs = AppGroupStore.shared.loadPreferences()
+        let dbReady = BusIndexStore.shared.hasLocalIndex
+        let diagTag = AppGroupStore.shared.widgetDiagnosticTag(syncStatus: syncStatus, dbReady: dbReady)
 
-            // Strictly never download or parse hk-bus-crawling JSON inside Widget Extension (30MB RAM limit).
-            guard BusIndexStore.shared.hasLocalIndex else {
-                // If Main App already saved a cached snapshot with candidates in the shared container, display it!
-                if let cached = AppGroupStore.shared.loadSnapshot(), !cached.candidates.isEmpty {
-                    let entry = RadarWidgetEntry(date: now, snapshot: cached, themePreference: prefs.theme, diagnosticTag: diagTag)
-                    let nextReload = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
-                    completion(Timeline(entries: [entry], policy: .after(nextReload)))
-                    return
-                }
-
-                let resolvedDest = AppGroupStore.shared.resolveActiveDestination(at: now)
-                let promptSnapshot = RadarSnapshot(
-                    updatedAt: now,
-                    userLocation: AppGroupStore.shared.loadLastLocation(),
-                    usedCachedLocation: false,
-                    destination: resolvedDest.destination,
-                    isAutoSelectedDestination: resolvedDest.isAuto,
-                    candidates: [],
-                    statusMessage: resolvedDest.destination == nil
-                        ? "請先開啟主 App 標記目的地"
-                        : "請先開啟主 App 下載巴士站點索引",
-                    indexVersion: nil
-                )
-                let entry = RadarWidgetEntry(date: now, snapshot: promptSnapshot, themePreference: prefs.theme, diagnosticTag: diagTag)
-                let nextReload = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
-                completion(Timeline(entries: [entry], policy: .after(nextReload)))
-                return
-            }
-
-            let fresh = await RadarEngine.shared.refreshSnapshot(source: "Widget")
-            let tickBase = Date()
-            let freshDiagTag = AppGroupStore.shared.widgetDiagnosticTag
-
-            // Emit 1-minute countdown ticks for the next 15 minutes using the fetched ETAs
-            var entries: [RadarWidgetEntry] = []
-            for minuteOffset in 0..<15 {
-                let tickDate = Calendar.current.date(byAdding: .minute, value: minuteOffset, to: tickBase) ?? tickBase
-                entries.append(
-                    RadarWidgetEntry(
-                        date: tickDate,
-                        snapshot: fresh,
-                        themePreference: prefs.theme,
-                        diagnosticTag: freshDiagTag
-                    )
-                )
-            }
-
-            let nextReload = Calendar.current.date(byAdding: .minute, value: 15, to: tickBase) ?? tickBase.addingTimeInterval(900)
-            completion(Timeline(entries: entries, policy: .after(nextReload)))
+        if syncStatus == .invalid {
+            let errSnap = RadarSnapshot(
+                updatedAt: now,
+                userLocation: nil,
+                usedCachedLocation: false,
+                destination: nil,
+                isAutoSelectedDestination: false,
+                candidates: [],
+                statusMessage: "配置碼格式錯誤，請重新從主 App 複製 KUMO1 配置碼",
+                indexVersion: nil
+            )
+            let entry = RadarWidgetEntry(date: now, snapshot: errSnap, themePreference: prefs.theme, diagnosticTag: diagTag)
+            let nextReload = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
+            return Timeline(entries: [entry], policy: .after(nextReload))
         }
+
+        // Strictly never download or parse hk-bus-crawling JSON inside Widget Extension (30MB RAM limit).
+        guard dbReady else {
+            if let cached = AppGroupStore.shared.loadSnapshot(), !cached.candidates.isEmpty {
+                let entry = RadarWidgetEntry(date: now, snapshot: cached, themePreference: prefs.theme, diagnosticTag: diagTag)
+                let nextReload = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
+                return Timeline(entries: [entry], policy: .after(nextReload))
+            }
+            let resolvedDest = AppGroupStore.shared.resolveActiveDestination(at: now)
+            let promptSnapshot = RadarSnapshot(
+                updatedAt: now,
+                userLocation: AppGroupStore.shared.loadLastLocation(),
+                usedCachedLocation: false,
+                destination: resolvedDest.destination,
+                isAutoSelectedDestination: resolvedDest.isAuto,
+                candidates: [],
+                statusMessage: "無法讀取內建巴士索引，請開啟主 App 檢查",
+                indexVersion: nil
+            )
+            let entry = RadarWidgetEntry(date: now, snapshot: promptSnapshot, themePreference: prefs.theme, diagnosticTag: diagTag)
+            let nextReload = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
+            return Timeline(entries: [entry], policy: .after(nextReload))
+        }
+
+        // If free-sideloaded (C:NIL) and no sync code has been pasted yet, give a clear 1-step prompt
+        if !AppGroupStore.shared.isAppGroupAvailable && AppGroupStore.shared.loadDestinations().isEmpty && AppGroupStore.shared.loadPinnedRoutes().isEmpty {
+            let promptSnapshot = RadarSnapshot(
+                updatedAt: now,
+                userLocation: nil,
+                usedCachedLocation: false,
+                destination: nil,
+                isAutoSelectedDestination: false,
+                candidates: [],
+                statusMessage: "長按小組件 → 編輯小工具 → 貼上主 App 複製的配置碼",
+                indexVersion: BusIndexStore.shared.readMetadata()?.version
+            )
+            let entry = RadarWidgetEntry(date: now, snapshot: promptSnapshot, themePreference: prefs.theme, diagnosticTag: diagTag)
+            let nextReload = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
+            return Timeline(entries: [entry], policy: .after(nextReload))
+        }
+
+        let fresh = await RadarEngine.shared.refreshSnapshot(source: "Widget")
+        let tickBase = Date()
+        let freshDiagTag = AppGroupStore.shared.widgetDiagnosticTag(syncStatus: syncStatus, dbReady: true)
+
+        // Emit 1-minute countdown ticks for the next 15 minutes using the fetched ETAs
+        var entries: [RadarWidgetEntry] = []
+        for minuteOffset in 0..<15 {
+            let tickDate = Calendar.current.date(byAdding: .minute, value: minuteOffset, to: tickBase) ?? tickBase
+            entries.append(
+                RadarWidgetEntry(
+                    date: tickDate,
+                    snapshot: fresh,
+                    themePreference: prefs.theme,
+                    diagnosticTag: freshDiagTag
+                )
+            )
+        }
+
+        let nextReload = Calendar.current.date(byAdding: .minute, value: 15, to: tickBase) ?? tickBase.addingTimeInterval(900)
+        return Timeline(entries: entries, policy: .after(nextReload))
     }
 
     private static func sampleSnapshot(now: Date) -> RadarSnapshot {

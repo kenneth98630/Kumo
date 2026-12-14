@@ -37,7 +37,11 @@ struct HomeRadarWidget: Widget {
     let kind: String = AppConstants.widgetKind
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: RadarTimelineProvider()) { entry in
+        AppIntentConfiguration(
+            kind: kind,
+            intent: KumoWidgetConfigurationIntent.self,
+            provider: RadarTimelineProvider()
+        ) { entry in
             HomeRadarWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("Kumo")

@@ -27,6 +27,10 @@ jobs:
         run: |
           brew install xcodegen
 
+      - name: Pre-build Bundled SQLite Bus Index
+        run: |
+          python3 scripts/build_bundled_index.py TransitApp/Resources/bus_index.sqlite
+
       - name: Generate Xcode Project
         run: |
           xcodegen generate
@@ -65,6 +69,10 @@ jobs:
             echo "ERROR: NSLocationWhenInUseUsageDescription missing in App Info.plist!"
             exit 1
           }
+          if [ ! -s "build/Payload/TransitApp.app/bus_index.sqlite" ]; then
+            echo "ERROR: Bundled bus_index.sqlite is missing from TransitApp.app!"
+            exit 1
+          fi
 
           cd build
           zip -r TransitApp-unsigned.ipa Payload

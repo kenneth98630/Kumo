@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsSheet: View {
     @ObservedObject var viewModel: RadarViewModel
@@ -10,6 +11,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var blockedInput: String = ""
     @State private var showDebugSheet: Bool = false
+    @State private var syncCodeCopied: Bool = false
 
     var body: some View {
         ZStack {
@@ -40,6 +42,36 @@ struct SettingsSheet: View {
 
                 ScrollView {
                     VStack(spacing: 16) {
+                        // 0. Free Sideload Widget Sync Code Card (only shown when App Group is unavailable / C:NIL)
+                        if !AppGroupStore.shared.isAppGroupAvailable {
+                            settingsCard(title: "桌面小組件同步（免費自簽專用）") {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("長按桌面小組件 → 編輯小工具 → 貼上配置碼。\n只需貼一次，2×2、4×2 與鎖屏小組件及目的地輪換皆自動互通。")
+                                        .font(.system(.caption, design: .rounded, weight: .medium))
+                                        .foregroundStyle(tokens.textSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+
+                                    Button {
+                                        if let code = AppGroupStore.shared.generateSyncCode() {
+                                            UIPasteboard.general.string = code
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                            syncCodeCopied = true
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                                                syncCodeCopied = false
+                                            }
+                                        }
+                                    } label: {
+                                        Label(
+                                            syncCodeCopied ? "已複製 KUMO1 配置碼！" : "一鍵複製小組件配置碼",
+                                            systemImage: syncCodeCopied ? "checkmark" : "doc.on.doc"
+                                        )
+                                        .frame(maxWidth: .infinity)
+                                    }
+                                    .buttonStyle(RadarPrimaryButtonStyle(tokens: tokens))
+                                }
+                            }
+                        }
+
                         // 1. Destinations & Schedule
                         settingsCard(title: "目的地與時段規則") {
                             VStack(spacing: 12) {

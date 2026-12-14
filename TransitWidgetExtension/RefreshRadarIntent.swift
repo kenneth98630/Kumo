@@ -2,6 +2,14 @@ import Foundation
 import AppIntents
 import WidgetKit
 
+struct KumoWidgetConfigurationIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "Kumo 小組件設定"
+    static var description = IntentDescription("免費自簽時可於此貼入主 App 複製的 KUMO1 配置碼，一次貼上即同步所有小組件。")
+
+    @Parameter(title: "配置碼（免費自簽用）")
+    var syncCode: String?
+}
+
 struct RefreshRadarIntent: AppIntent {
     static var title: LocalizedStringResource = "重新整理 Kumo"
     static var description = IntentDescription("即時更新定位與香港巴士到站時間")
