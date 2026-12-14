@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kumo</string>
+    <string name="widget_name">Kumo 巴士倒數</string>
+    <string name="widget_description">即時定位，一眼看清最快直達或轉乘的九巴與城巴到站倒數，支援一鍵切換目的地。</string>
+</resources>

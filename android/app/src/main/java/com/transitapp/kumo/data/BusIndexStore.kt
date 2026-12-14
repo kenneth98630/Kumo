@@ -1,0 +1,781 @@
+package com.transitapp.kumo.data
+
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import com.transitapp.kumo.config.AppConstants
+import com.transitapp.kumo.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.floor
+import kotlin.math.max
+
+data class DirectRouteMatch(
+    val route: BusRouteRecord,
+    val boardingStop: BusStopRecord,
+    val alightingStop: BusStopRecord,
+    val kmbBoardingStopID: String?,
+    val ctbBoardingStopID: String?,
+    val stopsBetween: Int,
+    val totalRouteStops: Int
+)
+
+data class TransferRouteMatch(
+    val firstLeg: DirectRouteMatch,
+    val secondRoute: BusRouteRecord,
+    val transferAlightStop: BusStopRecord,
+    val transferBoardStop: BusStopRecord,
+    val finalAlightStop: BusStopRecord,
+    val transferWalkMeters: Double,
+    val secondStopsBetween: Int,
+    val secondTotalRouteStops: Int
+)
+
+data class IndexMetadata(
+    val version: String,
+    val stopCount: Int,
+    val routeCount: Int
+)
+
+class BusIndexStore(
+    context: Context,
+    private val prefsStore: AppPrefsStore
+) {
+    private val dbFile: File = File(context.applicationContext.filesDir, "bus_index.sqlite")
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonParser = Json { ignoreUnknownKeys = true }
+
+    val hasLocalIndex: Boolean
+        get() = dbFile.exists() && dbFile.length() > 4096
+
+    fun readMetadata(): IndexMetadata? {
+        if (!hasLocalIndex) return null
+        return runCatching {
+            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                val map = mutableMapOf<String, String>()
+                db.rawQuery("SELECT key, value FROM meta", null).use { c ->
+                    while (c.moveToNext()) {
+                        map[c.getString(0)] = c.getString(1)
+                    }
+                }
+                val ver = map["version"] ?: return@use null
+                IndexMetadata(
+                    version = ver,
+                    stopCount = map["stop_count"]?.toIntOrNull() ?: 0,
+                    routeCount = map["route_count"]?.toIntOrNull() ?: 0
+                )
+            }
+        }.getOrNull()
+    }
+
+    suspend fun syncIndexFromRemote(): IndexMetadata = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val urls = listOf(AppConstants.HK_BUS_INDEX_URL, AppConstants.HK_BUS_INDEX_FALLBACK_URL)
+        var rawBody: String? = null
+        var lastCode = 0
+
+        for (url in urls) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", AppConstants.USER_AGENT)
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    lastCode = resp.code
+                    if (resp.isSuccessful) {
+                        rawBody = resp.body?.string()
+                    }
+                }
+            }
+            if (rawBody != null) break
+        }
+
+        val latency = (System.currentTimeMillis() - start).toInt()
+        prefsStore.recordAPICall(
+            APICallLogEntry(
+                busOperator = "INDEX",
+                routeNo = "ALL",
+                stopID = "SQLITE",
+                statusCode = lastCode,
+                latencyMs = latency,
+                errorMessage = if (rawBody != null) null else "HTTP $lastCode"
+            )
+        )
+
+        val payloadText = rawBody ?: throw IllegalStateException("無法下載香港巴士離線索引 (HTTP $lastCode)")
+        val root = jsonParser.parseToJsonElement(payloadText).jsonObject
+        val routeList = root["routeList"]?.jsonObject ?: throw IllegalStateException("索引缺少 routeList")
+        val stopList = root["stopList"]?.jsonObject ?: throw IllegalStateException("索引缺少 stopList")
+
+        val meta = buildSQLiteAtomically(routeList, stopList)
+        prefsStore.recordIndexStats(meta.stopCount, meta.routeCount, meta.version)
+        meta
+    }
+
+    private fun flexibleString(el: JsonElement?): String? {
+        if (el == null || el is JsonNull) return null
+        val prim = el as? JsonPrimitive ?: return null
+        return prim.contentOrNull
+    }
+
+    private fun buildSQLiteAtomically(routeList: JsonObject, stopList: JsonObject): IndexMetadata {
+        val tmpFile = File(dbFile.parentFile, "bus_index_tmp.sqlite")
+        if (tmpFile.exists()) tmpFile.delete()
+
+        val db = SQLiteDatabase.openOrCreateDatabase(tmpFile, null)
+        var stopCount = 0
+        var routeCount = 0
+        val version = "v" + SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
+
+        try {
+            db.execSQL("PRAGMA synchronous = OFF;")
+            db.execSQL("PRAGMA journal_mode = MEMORY;")
+            db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);")
+            db.execSQL(
+                """
+                CREATE TABLE stops (
+                    id TEXT PRIMARY KEY,
+                    name_zh TEXT NOT NULL,
+                    name_en TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lng REAL NOT NULL
+                );
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE routes (
+                    route_key TEXT PRIMARY KEY,
+                    route_no TEXT NOT NULL,
+                    co_csv TEXT NOT NULL,
+                    bound_kmb TEXT,
+                    bound_ctb TEXT,
+                    service_type TEXT NOT NULL,
+                    orig_zh TEXT NOT NULL,
+                    dest_zh TEXT NOT NULL,
+                    journey_mins REAL
+                );
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE route_stops (
+                    route_key TEXT NOT NULL,
+                    co TEXT NOT NULL,
+                    stop_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    PRIMARY KEY (route_key, co, seq)
+                );
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX idx_stops_lat_lng ON stops(lat, lng);")
+            db.execSQL("CREATE INDEX idx_route_stops_stop ON route_stops(stop_id);")
+            db.execSQL("CREATE INDEX idx_route_stops_route ON route_stops(route_key, co);")
+
+            db.beginTransaction()
+            val insertRoute = db.compileStatement("INSERT OR REPLACE INTO routes VALUES (?,?,?,?,?,?,?,?,?)")
+            val insertRouteStop = db.compileStatement("INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?)")
+            val usedStopIDs = HashSet<String>(16384)
+
+            for ((routeKey, rElem) in routeList) {
+                val obj = rElem as? JsonObject ?: continue
+                val coArr = obj["co"]?.jsonArray?.mapNotNull { flexibleString(it) } ?: continue
+                val supportedCos = coArr.filter { it == "kmb" || it == "ctb" }
+                if (supportedCos.isEmpty()) continue
+
+                val stopsObj = obj["stops"] as? JsonObject ?: continue
+                var insertedAny = false
+                for (co in supportedCos) {
+                    val stopArr = stopsObj[co] as? JsonArray ?: continue
+                    if (stopArr.size < 2) continue
+                    for (i in stopArr.indices) {
+                        val sid = flexibleString(stopArr[i]) ?: continue
+                        insertRouteStop.clearBindings()
+                        insertRouteStop.bindString(1, routeKey)
+                        insertRouteStop.bindString(2, co)
+                        insertRouteStop.bindString(3, sid)
+                        insertRouteStop.bindLong(4, (i + 1).toLong())
+                        insertRouteStop.executeInsert()
+                        usedStopIDs.add(sid)
+                        insertedAny = true
+                    }
+                }
+                if (!insertedAny) continue
+
+                routeCount++
+                val routeNo = flexibleString(obj["route"]) ?: continue
+                val boundObj = obj["bound"] as? JsonObject
+                val boundKmb = flexibleString(boundObj?.get("kmb"))
+                val boundCtb = flexibleString(boundObj?.get("ctb"))
+                val serviceType = flexibleString(obj["serviceType"]) ?: "1"
+                val origZh = flexibleString((obj["orig"] as? JsonObject)?.get("zh")) ?: ""
+                val destZh = flexibleString((obj["dest"] as? JsonObject)?.get("zh")) ?: ""
+                val jtVal = flexibleString(obj["jt"])?.toDoubleOrNull()?.takeIf { it > 0.0 }
+
+                insertRoute.clearBindings()
+                insertRoute.bindString(1, routeKey)
+                insertRoute.bindString(2, routeNo)
+                insertRoute.bindString(3, supportedCos.joinToString(","))
+                if (boundKmb != null) insertRoute.bindString(4, boundKmb) else insertRoute.bindNull(4)
+                if (boundCtb != null) insertRoute.bindString(5, boundCtb) else insertRoute.bindNull(5)
+                insertRoute.bindString(6, serviceType)
+                insertRoute.bindString(7, origZh)
+                insertRoute.bindString(8, destZh)
+                if (jtVal != null) insertRoute.bindDouble(9, jtVal) else insertRoute.bindNull(9)
+                insertRoute.executeInsert()
+            }
+
+            val insertStop = db.compileStatement("INSERT OR REPLACE INTO stops VALUES (?,?,?,?,?)")
+            for (sid in usedStopIDs) {
+                val sObj = stopList[sid] as? JsonObject ?: continue
+                val loc = sObj["location"] as? JsonObject ?: continue
+                val name = sObj["name"] as? JsonObject ?: continue
+                val lat = flexibleString(loc["lat"])?.toDoubleOrNull() ?: continue
+                val lng = flexibleString(loc["lng"])?.toDoubleOrNull() ?: continue
+                val zh = flexibleString(name["zh"]) ?: ""
+                val en = flexibleString(name["en"]) ?: ""
+
+                stopCount++
+                insertStop.clearBindings()
+                insertStop.bindString(1, sid)
+                insertStop.bindString(2, zh)
+                insertStop.bindString(3, en)
+                insertStop.bindDouble(4, lat)
+                insertStop.bindDouble(5, lng)
+                insertStop.executeInsert()
+            }
+
+            val insertMeta = db.compileStatement("INSERT OR REPLACE INTO meta VALUES (?,?)")
+            for ((k, v) in listOf(
+                "version" to version,
+                "stop_count" to stopCount.toString(),
+                "route_count" to routeCount.toString()
+            )) {
+                insertMeta.clearBindings()
+                insertMeta.bindString(1, k)
+                insertMeta.bindString(2, v)
+                insertMeta.executeInsert()
+            }
+
+            db.setTransactionSuccessful()
+            db.endTransaction()
+        } finally {
+            db.close()
+        }
+
+        if (dbFile.exists()) dbFile.delete()
+        tmpFile.renameTo(dbFile)
+        return IndexMetadata(version, stopCount, routeCount)
+    }
+
+    // MARK: - Route / Stop Search for Pinned Routes
+    fun routeRecord(routeKey: String): BusRouteRecord? {
+        if (!hasLocalIndex) return null
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery(
+                "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE route_key = ? LIMIT 1",
+                arrayOf(routeKey)
+            ).use { c ->
+                if (c.moveToFirst()) parseRoute(c) else null
+            }
+        }
+    }
+
+    fun searchRoutes(query: String, limit: Int = 40): List<BusRouteRecord> {
+        if (!hasLocalIndex) return emptyList()
+        val trimmed = query.trim().uppercase(Locale.US)
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val list = mutableListOf<BusRouteRecord>()
+            val cursor = if (trimmed.isEmpty()) {
+                db.rawQuery(
+                    "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE service_type = '1' ORDER BY LENGTH(route_no), route_no LIMIT ?",
+                    arrayOf(limit.toString())
+                )
+            } else {
+                val contains = "%$trimmed%"
+                val prefix = "$trimmed%"
+                db.rawQuery(
+                    """
+                    SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins
+                    FROM routes
+                    WHERE UPPER(route_no) LIKE ? OR orig_zh LIKE ? OR dest_zh LIKE ?
+                    ORDER BY CASE WHEN UPPER(route_no) = ? THEN 0 WHEN UPPER(route_no) LIKE ? THEN 1 ELSE 2 END,
+                             LENGTH(route_no), route_no, service_type
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(contains, contains, contains, trimmed, prefix, limit.toString())
+                )
+            }
+            cursor.use { c ->
+                while (c.moveToNext()) list.add(parseRoute(c))
+            }
+            list
+        }
+    }
+
+    fun stopsForRoute(route: BusRouteRecord): List<RouteStopOption> {
+        if (!hasLocalIndex) return emptyList()
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            fun loadCo(co: BusOperator): List<Pair<Int, BusStopRecord>> {
+                val res = mutableListOf<Pair<Int, BusStopRecord>>()
+                db.rawQuery(
+                    """
+                    SELECT rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+                    FROM route_stops rs
+                    JOIN stops s ON s.id = rs.stop_id
+                    WHERE rs.route_key = ? AND rs.co = ?
+                    ORDER BY rs.seq ASC
+                    """.trimIndent(),
+                    arrayOf(route.routeKey, co.rawKey)
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        res.add(
+                            c.getInt(0) to BusStopRecord(
+                                id = c.getString(1),
+                                nameZh = c.getString(2),
+                                nameEn = c.getString(3),
+                                lat = c.getDouble(4),
+                                lng = c.getDouble(5)
+                            )
+                        )
+                    }
+                }
+                return res
+            }
+
+            val kmbStops = if (route.operators.contains(BusOperator.KMB)) loadCo(BusOperator.KMB) else emptyList()
+            val ctbStops = if (route.operators.contains(BusOperator.CTB)) loadCo(BusOperator.CTB) else emptyList()
+
+            if (kmbStops.isNotEmpty()) {
+                kmbStops.map { (seq, stop) ->
+                    val nearestCtb = ctbStops.minByOrNull { stop.point.distanceMetersTo(it.second.point) }
+                    val ctbId = if (nearestCtb != null && stop.point.distanceMetersTo(nearestCtb.second.point) <= 150.0) {
+                        nearestCtb.second.id
+                    } else null
+                    RouteStopOption(seq, stop, stop.id, ctbId)
+                }
+            } else {
+                ctbStops.map { (seq, stop) -> RouteStopOption(seq, stop, null, stop.id) }
+            }
+        }
+    }
+
+    fun findRoutesNearStop(
+        point: GeoPoint,
+        radiusMeters: Double = 250.0,
+        destinationPoint: GeoPoint? = null,
+        excludeRouteNo: String? = null,
+        limit: Int = 40
+    ): List<TransferRouteSuggestion> {
+        if (!hasLocalIndex) return emptyList()
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val nearby = queryNearbyStops(db, point, radiusMeters)
+            if (nearby.isEmpty()) return@use emptyList()
+
+            val stopMap = nearby.associateBy { it.id }
+            val idsSql = nearby.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+
+            data class BestBoard(val route: BusRouteRecord, val stop: BusStopRecord, val seq: Int, val dist: Double)
+            val bestByKey = mutableMapOf<String, BestBoard>()
+            val kmbByKey = mutableMapOf<String, String>()
+            val ctbByKey = mutableMapOf<String, String>()
+
+            db.rawQuery(
+                """
+                SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                       r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+                       rs.co, rs.stop_id, rs.seq,
+                       (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+                FROM route_stops rs
+                JOIN routes r ON r.route_key = rs.route_key
+                WHERE rs.stop_id IN ($idsSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val routeNo = c.getString(1)
+                    if (excludeRouteNo != null && routeNo.equals(excludeRouteNo, ignoreCase = true)) continue
+                    val seq = c.getInt(11)
+                    val total = max(2, c.getInt(12))
+                    if (seq >= total) continue
+                    val sid = c.getString(10)
+                    val stop = stopMap[sid] ?: continue
+                    val dist = point.distanceMetersTo(stop.point)
+                    val rKey = c.getString(0)
+                    val coStr = c.getString(9)
+                    if (coStr == "kmb") kmbByKey[rKey] = sid
+                    if (coStr == "ctb") ctbByKey[rKey] = sid
+                    val existing = bestByKey[rKey]
+                    if (existing != null && existing.dist <= dist) continue
+                    bestByKey[rKey] = BestBoard(parseRoute(c), stop, seq, dist)
+                }
+            }
+
+            val reachesDest = mutableSetOf<String>()
+            if (destinationPoint != null && bestByKey.isNotEmpty()) {
+                val destStops = queryNearbyStops(db, destinationPoint, 800.0)
+                if (destStops.isNotEmpty()) {
+                    val dIds = destStops.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+                    val rKeys = bestByKey.keys.joinToString(",") { "'${it.replace("'", "''")}'" }
+                    db.rawQuery(
+                        "SELECT route_key, MAX(seq) FROM route_stops WHERE route_key IN ($rKeys) AND stop_id IN ($dIds) GROUP BY route_key",
+                        null
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val rk = c.getString(0)
+                            val maxSeq = c.getInt(1)
+                            val b = bestByKey[rk]
+                            if (b != null && maxSeq > b.seq) reachesDest.add(rk)
+                        }
+                    }
+                }
+            }
+
+            bestByKey.values.map { item ->
+                TransferRouteSuggestion(
+                    route = item.route,
+                    nearestBoardStop = RouteStopOption(
+                        seq = item.seq,
+                        stop = item.stop,
+                        kmbStopID = kmbByKey[item.route.routeKey],
+                        ctbStopID = ctbByKey[item.route.routeKey]
+                    ),
+                    distanceFromTransferMeters = item.dist,
+                    reachesDestination = reachesDest.contains(item.route.routeKey)
+                )
+            }.sortedWith(
+                compareByDescending<TransferRouteSuggestion> { it.reachesDestination }
+                    .thenBy { (it.distanceFromTransferMeters / 40.0).toInt() }
+                    .thenBy { it.route.routeNo.length }
+                    .thenBy { it.route.routeNo }
+            ).take(limit)
+        }
+    }
+
+    // MARK: - Direct & 1-Transfer Spatial Routing
+    fun findDirectRoutes(
+        origin: GeoPoint,
+        destination: GeoPoint,
+        radiusMeters: Double,
+        blockedRoutes: Set<String>
+    ): List<DirectRouteMatch> {
+        if (!hasLocalIndex) return emptyList()
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val originStops = queryNearbyStops(db, origin, radiusMeters)
+            val destStops = queryNearbyStops(db, destination, radiusMeters)
+            if (originStops.isEmpty() || destStops.isEmpty()) return@use emptyList()
+
+            val originMap = originStops.associateBy { it.id }
+            val destMap = destStops.associateBy { it.id }
+            val oSql = originStops.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+            val dSql = destStops.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+
+            data class RawPair(
+                val route: BusRouteRecord,
+                val co: BusOperator,
+                val bStop: BusStopRecord,
+                val aStop: BusStopRecord,
+                val stopsBetween: Int,
+                val totalStops: Int,
+                val walkDist: Double
+            )
+
+            val grouped = mutableMapOf<String, MutableList<RawPair>>()
+            db.rawQuery(
+                """
+                SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                       r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+                       b.co, b.stop_id, b.seq, a.stop_id, a.seq,
+                       (SELECT COUNT(*) FROM route_stops rs WHERE rs.route_key = r.route_key AND rs.co = b.co) AS total_stops
+                FROM route_stops b
+                JOIN route_stops a ON b.route_key = a.route_key AND b.co = a.co AND b.seq < a.seq
+                JOIN routes r ON r.route_key = b.route_key
+                WHERE b.stop_id IN ($oSql) AND a.stop_id IN ($dSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val routeNo = c.getString(1)
+                    if (blockedRoutes.contains(routeNo.uppercase(Locale.US))) continue
+                    val co = BusOperator.fromRaw(c.getString(9)) ?: continue
+                    val bStop = originMap[c.getString(10)] ?: continue
+                    val aStop = destMap[c.getString(12)] ?: continue
+                    val bSeq = c.getInt(11)
+                    val aSeq = c.getInt(13)
+                    val total = max(2, c.getInt(14))
+                    val route = parseRoute(c)
+                    val walk = origin.distanceMetersTo(bStop.point) + destination.distanceMetersTo(aStop.point)
+                    grouped.getOrPut(route.routeKey) { mutableListOf() }.add(
+                        RawPair(route, co, bStop, aStop, max(1, aSeq - bSeq), total, walk)
+                    )
+                }
+            }
+
+            val deduped = mutableMapOf<String, DirectRouteMatch>()
+            for ((_, pairs) in grouped) {
+                val best = pairs.minByOrNull { it.walkDist } ?: continue
+                val bestKmb = pairs.filter { it.co == BusOperator.KMB }.minByOrNull { it.walkDist }
+                val bestCtb = pairs.filter { it.co == BusOperator.CTB }.minByOrNull { it.walkDist }
+                val match = DirectRouteMatch(
+                    route = best.route,
+                    boardingStop = best.bStop,
+                    alightingStop = best.aStop,
+                    kmbBoardingStopID = bestKmb?.bStop?.id,
+                    ctbBoardingStopID = bestCtb?.bStop?.id,
+                    stopsBetween = best.stopsBetween,
+                    totalRouteStops = best.totalStops
+                )
+                val key = "${match.route.routeNo}-${match.boardingStop.nameZh}"
+                val prev = deduped[key]
+                if (prev == null || (match.route.serviceType == "1" && prev.route.serviceType != "1")) {
+                    deduped[key] = match
+                }
+            }
+            deduped.values.toList()
+        }
+    }
+
+    fun findOneTransferRoutes(
+        origin: GeoPoint,
+        destination: GeoPoint,
+        radiusMeters: Double,
+        blockedRoutes: Set<String>,
+        maxResults: Int = 6
+    ): List<TransferRouteMatch> {
+        if (!hasLocalIndex) return emptyList()
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val originStops = queryNearbyStops(db, origin, radiusMeters)
+            val destStops = queryNearbyStops(db, destination, radiusMeters)
+            if (originStops.isEmpty() || destStops.isEmpty()) return@use emptyList()
+
+            val originMap = originStops.associateBy { it.id }
+            val destMap = destStops.associateBy { it.id }
+            val maxDetourDist = origin.distanceMetersTo(destination) * 1.9 + 1800.0
+
+            data class Leg1Board(
+                val route: BusRouteRecord, val co: BusOperator, val boardStop: BusStopRecord,
+                val boardSeq: Int, val totalStops: Int, val walkMeters: Double
+            )
+            data class Leg2Alight(
+                val route: BusRouteRecord, val co: BusOperator, val alightStop: BusStopRecord,
+                val alightSeq: Int, val totalStops: Int, val walkMeters: Double
+            )
+
+            val oSql = originStops.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+            val leg1Map = mutableMapOf<String, Leg1Board>()
+            val kmbBoardMap = mutableMapOf<String, String>()
+            val ctbBoardMap = mutableMapOf<String, String>()
+
+            db.rawQuery(
+                """
+                SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                       r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+                       rs.co, rs.stop_id, rs.seq,
+                       (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+                FROM route_stops rs JOIN routes r ON r.route_key = rs.route_key
+                WHERE rs.stop_id IN ($oSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val rNo = c.getString(1)
+                    if (blockedRoutes.contains(rNo.uppercase(Locale.US))) continue
+                    val co = BusOperator.fromRaw(c.getString(9)) ?: continue
+                    val sid = c.getString(10)
+                    val stop = originMap[sid] ?: continue
+                    val seq = c.getInt(11)
+                    val total = max(2, c.getInt(12))
+                    if (seq >= total) continue
+                    val rKey = c.getString(0)
+                    val walk = origin.distanceMetersTo(stop.point)
+                    val key = "$rKey|${co.rawKey}"
+                    val ex = leg1Map[key]
+                    if (ex != null && ex.walkMeters <= walk) continue
+                    leg1Map[key] = Leg1Board(parseRoute(c), co, stop, seq, total, walk)
+                    if (co == BusOperator.KMB) kmbBoardMap[rKey] = sid
+                    if (co == BusOperator.CTB) ctbBoardMap[rKey] = sid
+                }
+            }
+
+            val dSql = destStops.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+            val leg2Map = mutableMapOf<String, Leg2Alight>()
+            db.rawQuery(
+                """
+                SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                       r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+                       rs.co, rs.stop_id, rs.seq,
+                       (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+                FROM route_stops rs JOIN routes r ON r.route_key = rs.route_key
+                WHERE rs.stop_id IN ($dSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val rNo = c.getString(1)
+                    if (blockedRoutes.contains(rNo.uppercase(Locale.US))) continue
+                    val co = BusOperator.fromRaw(c.getString(9)) ?: continue
+                    val sid = c.getString(10)
+                    val stop = destMap[sid] ?: continue
+                    val seq = c.getInt(11)
+                    val total = max(2, c.getInt(12))
+                    if (seq <= 1) continue
+                    val rKey = c.getString(0)
+                    val walk = destination.distanceMetersTo(stop.point)
+                    val key = "$rKey|${co.rawKey}"
+                    val ex = leg2Map[key]
+                    if (ex != null && ex.walkMeters <= walk) continue
+                    leg2Map[key] = Leg2Alight(parseRoute(c), co, stop, seq, total, walk)
+                }
+            }
+
+            if (leg1Map.isEmpty() || leg2Map.isEmpty()) return@use emptyList()
+
+            val leg1List = leg1Map.values.groupBy { it.route.routeKey }.values.map { it.minBy { x -> x.walkMeters } }
+            val leg2List = leg2Map.values.groupBy { it.route.routeKey }.values.map { it.minBy { x -> x.walkMeters } }
+
+            data class GridKey(val gx: Int, val gy: Int)
+            fun gridKey(lat: Double, lng: Double) = GridKey(floor(lat / 0.0018).toInt(), floor(lng / 0.0019).toInt())
+            data class Leg2Node(val leg2: Leg2Alight, val stop: BusStopRecord, val stopsBetween: Int)
+
+            val leg2Lookup = leg2List.associateBy { "${it.route.routeKey}|${it.co.rawKey}" }
+            val l2KeysSql = leg2List.joinToString(",") { "'${it.route.routeKey.replace("'", "''")}'" }
+            val grid = mutableMapOf<GridKey, MutableList<Leg2Node>>()
+
+            db.rawQuery(
+                """
+                SELECT rs.route_key, rs.co, rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+                FROM route_stops rs JOIN stops s ON s.id = rs.stop_id
+                WHERE rs.route_key IN ($l2KeysSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val l2 = leg2Lookup["${c.getString(0)}|${c.getString(1)}"] ?: continue
+                    val seq = c.getInt(2)
+                    if (seq >= l2.alightSeq) continue
+                    val stop = BusStopRecord(c.getString(3), c.getString(4), c.getString(5), c.getDouble(6), c.getDouble(7))
+                    grid.getOrPut(gridKey(stop.lat, stop.lng)) { mutableListOf() }
+                        .add(Leg2Node(l2, stop, l2.alightSeq - seq))
+                }
+            }
+
+            val leg1Lookup = leg1List.associateBy { "${it.route.routeKey}|${it.co.rawKey}" }
+            val l1KeysSql = leg1List.joinToString(",") { "'${it.route.routeKey.replace("'", "''")}'" }
+            val bestByPair = mutableMapOf<String, Pair<Double, TransferRouteMatch>>()
+
+            db.rawQuery(
+                """
+                SELECT rs.route_key, rs.co, rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+                FROM route_stops rs JOIN stops s ON s.id = rs.stop_id
+                WHERE rs.route_key IN ($l1KeysSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val l1 = leg1Lookup["${c.getString(0)}|${c.getString(1)}"] ?: continue
+                    val seq = c.getInt(2)
+                    if (seq <= l1.boardSeq) continue
+                    val t1Stop = BusStopRecord(c.getString(3), c.getString(4), c.getString(5), c.getDouble(6), c.getDouble(7))
+                    val dOrigToT1 = origin.distanceMetersTo(t1Stop.point)
+                    if (dOrigToT1 < 350.0) continue
+
+                    val base = gridKey(t1Stop.lat, t1Stop.lng)
+                    for (dx in -1..1) {
+                        for (dy in -1..1) {
+                            val nodes = grid[GridKey(base.gx + dx, base.gy + dy)] ?: continue
+                            for (node in nodes) {
+                                if (node.leg2.route.routeNo == l1.route.routeNo) continue
+                                val transferWalk = if (t1Stop.id == node.stop.id) 0.0 else t1Stop.point.distanceMetersTo(node.stop.point)
+                                if (transferWalk > 180.0) continue
+                                val dT2ToDest = node.stop.point.distanceMetersTo(destination)
+                                if (dT2ToDest < 350.0) continue
+                                if (dOrigToT1 + dT2ToDest > maxDetourDist) continue
+
+                                val stops1 = seq - l1.boardSeq
+                                val stops2 = node.stopsBetween
+                                val score = l1.walkMeters * 2.2 + transferWalk * 3.0 + node.leg2.walkMeters * 2.2 +
+                                    (stops1 + stops2) * 190.0 + (dOrigToT1 + dT2ToDest) * 0.45
+
+                                val pairKey = "${l1.route.routeNo}->${node.leg2.route.routeNo}"
+                                val ex = bestByPair[pairKey]
+                                if (ex != null && ex.first <= score) continue
+
+                                val firstMatch = DirectRouteMatch(
+                                    route = l1.route,
+                                    boardingStop = l1.boardStop,
+                                    alightingStop = t1Stop,
+                                    kmbBoardingStopID = kmbBoardMap[l1.route.routeKey],
+                                    ctbBoardingStopID = ctbBoardMap[l1.route.routeKey],
+                                    stopsBetween = stops1,
+                                    totalRouteStops = l1.totalStops
+                                )
+                                bestByPair[pairKey] = score to TransferRouteMatch(
+                                    firstLeg = firstMatch,
+                                    secondRoute = node.leg2.route,
+                                    transferAlightStop = t1Stop,
+                                    transferBoardStop = node.stop,
+                                    finalAlightStop = node.leg2.alightStop,
+                                    transferWalkMeters = transferWalk,
+                                    secondStopsBetween = stops2,
+                                    secondTotalRouteStops = node.leg2.totalStops
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            bestByPair.values.sortedBy { it.first }.take(maxResults).map { it.second }
+        }
+    }
+
+    private fun queryNearbyStops(db: SQLiteDatabase, center: GeoPoint, radiusMeters: Double): List<BusStopRecord> {
+        val latDelta = (radiusMeters / 111_000.0) * 1.15
+        val lngDelta = (radiusMeters / 100_000.0) * 1.15
+        val list = mutableListOf<BusStopRecord>()
+        db.rawQuery(
+            "SELECT id, name_zh, name_en, lat, lng FROM stops WHERE lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?",
+            arrayOf(
+                (center.latitude - latDelta).toString(),
+                (center.latitude + latDelta).toString(),
+                (center.longitude - lngDelta).toString(),
+                (center.longitude + lngDelta).toString()
+            )
+        ).use { c ->
+            while (c.moveToNext()) {
+                val stop = BusStopRecord(c.getString(0), c.getString(1), c.getString(2), c.getDouble(3), c.getDouble(4))
+                if (center.distanceMetersTo(stop.point) <= radiusMeters) {
+                    list.add(stop)
+                }
+            }
+        }
+        return list
+    }
+
+    private fun parseRoute(c: Cursor): BusRouteRecord {
+        val operators = c.getString(2).split(",").mapNotNull { BusOperator.fromRaw(it) }
+        return BusRouteRecord(
+            routeKey = c.getString(0),
+            routeNo = c.getString(1),
+            operators = operators,
+            boundKMB = if (c.isNull(3)) null else c.getString(3),
+            boundCTB = if (c.isNull(4)) null else c.getString(4),
+            serviceType = c.getString(5),
+            origZh = c.getString(6),
+            destZh = c.getString(7),
+            journeyMinutes = if (c.isNull(8)) null else c.getDouble(8)
+        )
+    }
+}

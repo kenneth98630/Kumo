@@ -1,0 +1,3 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class com.transitapp.kumo.model.** { *; }
+-keep class org.osmdroid.** { *; }

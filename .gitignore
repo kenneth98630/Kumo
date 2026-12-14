@@ -24,8 +24,17 @@ xcuserdata/
 *.mobileprovision
 *.p12
 *.cer
+*.jks
+*.keystore
 .env
 .env.*
+
+# Android build artifacts
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
 
 # OS Junk
 .DS_Store
