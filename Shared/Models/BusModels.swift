@@ -134,8 +134,21 @@ struct BusArrival: Codable, Identifiable, Equatable {
     }
 }
 
+struct TransferLegInfo: Codable, Equatable {
+    let secondRouteNo: String
+    let secondOperatorKind: RouteOperatorKind
+    let transferStopName: String
+    let transferWalkMeters: Double
+    let secondStopsBetween: Int
+}
+
 struct RadarCandidate: Codable, Identifiable, Equatable {
-    var id: String { "\(routeKey)-\(boardingStopID)" }
+    var id: String {
+        if let t = transfer {
+            return "\(routeKey)-\(boardingStopID)-x-\(t.secondRouteNo)-\(t.transferStopName)"
+        }
+        return "\(routeKey)-\(boardingStopID)"
+    }
     let routeKey: String
     let routeNo: String
     let operatorKind: RouteOperatorKind
@@ -152,6 +165,39 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
 
     let estimatedRideMinutes: Double
     let arrivals: [BusArrival]
+    let transfer: TransferLegInfo?
+
+    init(
+        routeKey: String,
+        routeNo: String,
+        operatorKind: RouteOperatorKind,
+        destinationName: String,
+        boardingStopID: String,
+        boardingStopName: String,
+        alightingStopID: String,
+        alightingStopName: String,
+        walkToStopMeters: Double,
+        walkFromStopMeters: Double,
+        stopsBetween: Int,
+        estimatedRideMinutes: Double,
+        arrivals: [BusArrival],
+        transfer: TransferLegInfo? = nil
+    ) {
+        self.routeKey = routeKey
+        self.routeNo = routeNo
+        self.operatorKind = operatorKind
+        self.destinationName = destinationName
+        self.boardingStopID = boardingStopID
+        self.boardingStopName = boardingStopName
+        self.alightingStopID = alightingStopID
+        self.alightingStopName = alightingStopName
+        self.walkToStopMeters = walkToStopMeters
+        self.walkFromStopMeters = walkFromStopMeters
+        self.stopsBetween = stopsBetween
+        self.estimatedRideMinutes = estimatedRideMinutes
+        self.arrivals = arrivals
+        self.transfer = transfer
+    }
 
     var walkToStopMinutes: Int {
         let adjusted = walkToStopMeters * AppConstants.detourMultiplier

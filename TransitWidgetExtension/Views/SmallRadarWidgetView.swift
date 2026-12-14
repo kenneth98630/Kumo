@@ -13,8 +13,8 @@ struct SmallRadarWidgetView: View {
             let secondary = split.catchable.dropFirst().first
 
             VStack(alignment: .leading, spacing: 6) {
-                // Top Row: Route Pill + Destination Icon | Instant Refresh Button
-                HStack(spacing: 6) {
+                // Top Row: Route Pill (+ optional transfer route) | Instant Refresh Button
+                HStack(spacing: 4) {
                     OperatorBadge(
                         routeNo: top.routeNo,
                         operatorKind: top.operatorKind,
@@ -22,9 +22,21 @@ struct SmallRadarWidgetView: View {
                         compact: true
                     )
 
-                    Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tokens.textMuted)
+                    if let transfer = top.transfer {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(tokens.textMuted)
+                        Text(transfer.secondRouteNo)
+                            .font(.system(.caption2, design: .rounded, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(tokens.textMuted)
+                    }
 
                     Spacer(minLength: 2)
 
@@ -49,11 +61,20 @@ struct SmallRadarWidgetView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
 
-                    Text("步行約 \(top.walkToStopMinutes) 分")
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(tokens.textSecondary)
-                        .lineLimit(1)
+                    if let transfer = top.transfer {
+                        Text("轉 \(transfer.secondRouteNo) · 步行 \(top.walkToStopMinutes) 分")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text("步行約 \(top.walkToStopMinutes) 分")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 2)

@@ -86,11 +86,20 @@ struct MediumRadarWidgetView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
 
-                Text("步行 \(candidate.walkToStopMinutes) 分")
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(tokens.textMuted)
-                    .lineLimit(1)
+                if let transfer = candidate.transfer {
+                    Text("轉 \(transfer.secondRouteNo) (\(transfer.transferStopName)) · 步行 \(candidate.walkToStopMinutes) 分")
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else {
+                    Text("步行 \(candidate.walkToStopMinutes) 分")
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 4)

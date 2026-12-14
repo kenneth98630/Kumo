@@ -17,7 +17,7 @@ struct RouteCardView: View {
             HStack(alignment: .center, spacing: 10) {
                 // Left: Route Badge + Boarding Stop Info
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         OperatorBadge(
                             routeNo: candidate.routeNo,
                             operatorKind: candidate.operatorKind,
@@ -25,7 +25,20 @@ struct RouteCardView: View {
                             compact: !isHero
                         )
 
-                        if isHero {
+                        if let transfer = candidate.transfer {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(tokens.textMuted)
+
+                            OperatorBadge(
+                                routeNo: transfer.secondRouteNo,
+                                operatorKind: transfer.secondOperatorKind,
+                                tokens: tokens,
+                                compact: true
+                            )
+                        }
+
+                        if isHero && candidate.transfer == nil {
                             Text("最快方案")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSakuraDeep)
@@ -123,7 +136,19 @@ struct RouteCardView: View {
                 .layoutPriority(1)
             }
 
-            if isHero {
+            if let transfer = candidate.transfer {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                    Text("於 \(transfer.transferStopName) 轉乘 \(transfer.secondRouteNo) → \(candidate.alightingStopName)")
+                        .font(.system(.caption, design: .rounded, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            } else if isHero {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: 10, weight: .semibold))

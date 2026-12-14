@@ -13,8 +13,8 @@ struct LockScreenRadarView: View {
             let secondary = split.catchable.dropFirst().first
 
             VStack(alignment: .leading, spacing: 3) {
-                // Line 1 (Bold): Route · Stop Name
-                Text("\(top.routeNo) · \(top.boardingStopName)")
+                // Line 1 (Bold): Route (or Leg1->Leg2) · Stop Name
+                Text("\(routeTitle(for: top)) · \(top.boardingStopName)")
                     .font(.system(.headline, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -40,6 +40,13 @@ struct LockScreenRadarView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func routeTitle(for candidate: RadarCandidate) -> String {
+        if let t = candidate.transfer {
+            return "\(candidate.routeNo)→\(t.secondRouteNo)"
+        }
+        return candidate.routeNo
     }
 
     private func etaLine(primary: BusArrival?, secondary: BusArrival?, walkMins: Int) -> String {

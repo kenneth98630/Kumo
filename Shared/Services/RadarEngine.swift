@@ -98,14 +98,27 @@ final class RadarEngine {
         }
 
         let blockedSet = Set(prefs.blockedRoutes.map { $0.trimmingCharacters(in: .whitespaces).uppercased() })
-        let matches: [DirectRouteMatch]
+        let directMatches: [DirectRouteMatch]
+        let transferMatches: [TransferRouteMatch]
         do {
-            matches = try indexStore.findDirectRoutes(
+            directMatches = try indexStore.findDirectRoutes(
                 from: userPoint,
                 to: destination.coordinate,
                 radiusMeters: prefs.walkRadiusMeters,
                 blockedRoutes: blockedSet
             )
+            // Automatically compute 1-transfer fallback when direct options are scarce (< 3)
+            if directMatches.count < 3 {
+                transferMatches = try indexStore.findOneTransferRoutes(
+                    from: userPoint,
+                    to: destination.coordinate,
+                    radiusMeters: prefs.walkRadiusMeters,
+                    blockedRoutes: blockedSet,
+                    maxResults: 6
+                )
+            } else {
+                transferMatches = []
+            }
         } catch {
             let snap = RadarSnapshot(
                 updatedAt: now,
@@ -121,7 +134,7 @@ final class RadarEngine {
             return snap
         }
 
-        guard !matches.isEmpty else {
+        guard !directMatches.isEmpty || !transferMatches.isEmpty else {
             let snap = RadarSnapshot(
                 updatedAt: now,
                 userLocation: userPoint,
@@ -129,24 +142,24 @@ final class RadarEngine {
                 destination: destination,
                 isAutoSelectedDestination: resolvedDest.isAuto,
                 candidates: [],
-                statusMessage: "附近 \(Int(prefs.walkRadiusMeters))m 暫無直達「\(destination.name)」巴士",
+                statusMessage: "附近 \(Int(prefs.walkRadiusMeters))m 暫無直達或 1 次轉乘巴士前往「\(destination.name)」",
                 indexVersion: indexMeta?.version
             )
             store.saveSnapshot(snap, source: source)
             return snap
         }
 
-        // Limit concurrent ETA calls to top 12 geographically best direct routes to stay fast & polite
-        let shortlisted = matches
+        // Limit concurrent ETA calls to top geographically best routes to stay fast & polite
+        let shortlistedDirect = directMatches
             .sorted {
                 let d1 = userPoint.distanceMeters(to: $0.boardingStop.point) + Double($0.stopsBetween) * 180.0
                 let d2 = userPoint.distanceMeters(to: $1.boardingStop.point) + Double($1.stopsBetween) * 180.0
                 return d1 < d2
             }
-            .prefix(12)
+            .prefix(10)
 
         let candidates: [RadarCandidate] = await withTaskGroup(of: RadarCandidate?.self) { group in
-            for match in shortlisted {
+            for match in shortlistedDirect {
                 group.addTask {
                     let arrivals = await self.etaClient.fetchArrivals(for: match)
                     let walkTo = userPoint.distanceMeters(to: match.boardingStop.point)
@@ -166,7 +179,52 @@ final class RadarEngine {
                         walkFromStopMeters: walkFrom,
                         stopsBetween: match.stopsBetween,
                         estimatedRideMinutes: rideMins,
-                        arrivals: arrivals
+                        arrivals: arrivals,
+                        transfer: nil
+                    )
+                }
+            }
+
+            for tMatch in transferMatches {
+                group.addTask {
+                    let arrivals = await self.etaClient.fetchArrivals(for: tMatch.firstLeg)
+                    let walkTo = userPoint.distanceMeters(to: tMatch.firstLeg.boardingStop.point)
+                    let walkFrom = destination.coordinate.distanceMeters(to: tMatch.finalAlightStop.point)
+                    let ride1 = self.estimateRideMinutes(match: tMatch.firstLeg)
+                    let ride2 = self.estimateLegRideMinutes(
+                        route: tMatch.secondRoute,
+                        fromStop: tMatch.transferBoardStop,
+                        toStop: tMatch.finalAlightStop,
+                        stopsBetween: tMatch.secondStopsBetween,
+                        totalStops: tMatch.secondTotalRouteStops
+                    )
+                    let transferWalkMin = max(0.0, (tMatch.transferWalkMeters * AppConstants.detourMultiplier) / AppConstants.walkingSpeedMetersPerMinute)
+                    let transferWaitBuffer = 6.0 // average transfer wait buffer
+                    let totalRide = ride1 + transferWalkMin + transferWaitBuffer + ride2
+
+                    let transferInfo = TransferLegInfo(
+                        secondRouteNo: tMatch.secondRoute.routeNo,
+                        secondOperatorKind: tMatch.secondRoute.operatorKind,
+                        transferStopName: tMatch.transferAlightStop.nameZh,
+                        transferWalkMeters: tMatch.transferWalkMeters,
+                        secondStopsBetween: tMatch.secondStopsBetween
+                    )
+
+                    return RadarCandidate(
+                        routeKey: tMatch.firstLeg.route.routeKey,
+                        routeNo: tMatch.firstLeg.route.routeNo,
+                        operatorKind: tMatch.firstLeg.route.operatorKind,
+                        destinationName: tMatch.secondRoute.destZh,
+                        boardingStopID: tMatch.firstLeg.boardingStop.id,
+                        boardingStopName: tMatch.firstLeg.boardingStop.nameZh,
+                        alightingStopID: tMatch.finalAlightStop.id,
+                        alightingStopName: tMatch.finalAlightStop.nameZh,
+                        walkToStopMeters: walkTo,
+                        walkFromStopMeters: walkFrom,
+                        stopsBetween: tMatch.firstLeg.stopsBetween + tMatch.secondStopsBetween,
+                        estimatedRideMinutes: totalRide,
+                        arrivals: arrivals,
+                        transfer: transferInfo
                     )
                 }
             }
@@ -221,14 +279,30 @@ final class RadarEngine {
     }
 
     private func estimateRideMinutes(match: DirectRouteMatch) -> Double {
-        if let fullJT = match.route.journeyMinutes, fullJT > 0, match.totalRouteStops > 1 {
-            let ratio = min(1.0, Double(match.stopsBetween) / Double(match.totalRouteStops - 1))
+        estimateLegRideMinutes(
+            route: match.route,
+            fromStop: match.boardingStop,
+            toStop: match.alightingStop,
+            stopsBetween: match.stopsBetween,
+            totalStops: match.totalRouteStops
+        )
+    }
+
+    private func estimateLegRideMinutes(
+        route: BusRouteRecord,
+        fromStop: BusStopRecord,
+        toStop: BusStopRecord,
+        stopsBetween: Int,
+        totalStops: Int
+    ) -> Double {
+        if let fullJT = route.journeyMinutes, fullJT > 0, totalStops > 1 {
+            let ratio = min(1.0, Double(stopsBetween) / Double(totalStops - 1))
             return max(4.0, fullJT * ratio)
         }
         // Fallback: distance-based + per-stop dwell heuristic (~22 km/h average HK urban bus speed)
-        let stopToStopMeters = match.boardingStop.point.distanceMeters(to: match.alightingStop.point) * 1.25
+        let stopToStopMeters = fromStop.point.distanceMeters(to: toStop.point) * 1.25
         let driveMin = stopToStopMeters / 360.0
-        let stopDwell = Double(match.stopsBetween) * 0.65
+        let stopDwell = Double(stopsBetween) * 0.65
         return max(4.0, driveMin + stopDwell)
     }
 }

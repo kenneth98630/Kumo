@@ -11,6 +11,17 @@ struct DirectRouteMatch {
     let totalRouteStops: Int
 }
 
+struct TransferRouteMatch {
+    let firstLeg: DirectRouteMatch
+    let secondRoute: BusRouteRecord
+    let transferAlightStop: BusStopRecord
+    let transferBoardStop: BusStopRecord
+    let finalAlightStop: BusStopRecord
+    let transferWalkMeters: Double
+    let secondStopsBetween: Int
+    let secondTotalRouteStops: Int
+}
+
 struct IndexMetadata {
     let version: String
     let stopCount: Int
@@ -426,6 +437,313 @@ final class BusIndexStore {
         }
 
         return Array(deduped.values)
+    }
+
+    /// Finds 1-transfer KMB/CTB combinations (Leg 1 -> Transfer Hub within 180m -> Leg 2 -> Destination)
+    /// 100% locally in SQLite using a lightweight 200m spatial grid hash (WidgetKit < 30MB safe).
+    func findOneTransferRoutes(
+        from origin: GeoPoint,
+        to destination: GeoPoint,
+        radiusMeters: Double,
+        blockedRoutes: Set<String>,
+        maxResults: Int = 6
+    ) throws -> [TransferRouteMatch] {
+        guard hasLocalIndex else { throw BusIndexError.indexNotReady }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            throw BusIndexError.databaseOpenFailed
+        }
+        defer { sqlite3_close(db) }
+
+        let originStops = queryNearbyStops(db: db, around: origin, radiusMeters: radiusMeters)
+        let destStops = queryNearbyStops(db: db, around: destination, radiusMeters: radiusMeters)
+        guard !originStops.isEmpty, !destStops.isEmpty else { return [] }
+
+        let originMap = Dictionary(uniqueKeysWithValues: originStops.map { ($0.id, $0) })
+        let destMap = Dictionary(uniqueKeysWithValues: destStops.map { ($0.id, $0) })
+        let directDist = origin.distanceMeters(to: destination)
+        let maxDetourDist = directDist * 1.9 + 1800.0
+
+        struct Leg1Board {
+            let route: BusRouteRecord
+            let co: BusOperator
+            let boardStop: BusStopRecord
+            let boardSeq: Int
+            let totalStops: Int
+            let walkMeters: Double
+        }
+
+        struct Leg2Alight {
+            let route: BusRouteRecord
+            let co: BusOperator
+            let alightStop: BusStopRecord
+            let alightSeq: Int
+            let totalStops: Int
+            let walkMeters: Double
+        }
+
+        // 1. Collect best boarding stop per (route_key, co) from originStops
+        let originIDsSQL = originStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+        let leg1BoardSQL = """
+        SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+               r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+               rs.co, rs.stop_id, rs.seq,
+               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+        FROM route_stops rs
+        JOIN routes r ON r.route_key = rs.route_key
+        WHERE rs.stop_id IN (\(originIDsSQL));
+        """
+
+        var leg1ByRouteCo: [String: Leg1Board] = [:]
+        var kmbBoardByRouteKey: [String: String] = [:]
+        var ctbBoardByRouteKey: [String: String] = [:]
+
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, leg1BoardSQL, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let routeNo = columnString(stmt, 1)
+                if blockedRoutes.contains(routeNo.uppercased()) { continue }
+                guard let co = BusOperator(rawValue: columnString(stmt, 9)) else { continue }
+                let stopID = columnString(stmt, 10)
+                guard let bStop = originMap[stopID] else { continue }
+                let seq = Int(sqlite3_column_int(stmt, 11))
+                let totalStops = max(2, Int(sqlite3_column_int(stmt, 12)))
+                if seq >= totalStops { continue } // Cannot board at terminus
+
+                let routeKey = columnString(stmt, 0)
+                let walkM = origin.distanceMeters(to: bStop.point)
+                let key = "\(routeKey)|\(co.rawValue)"
+
+                if let existing = leg1ByRouteCo[key], existing.walkMeters <= walkM {
+                    continue
+                }
+
+                let route = parseRoute(stmt: stmt)
+                leg1ByRouteCo[key] = Leg1Board(
+                    route: route, co: co, boardStop: bStop,
+                    boardSeq: seq, totalStops: totalStops, walkMeters: walkM
+                )
+                if co == .kmb { kmbBoardByRouteKey[routeKey] = stopID }
+                if co == .ctb { ctbBoardByRouteKey[routeKey] = stopID }
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        // 2. Collect best alighting stop per (route_key, co) from destStops
+        let destIDsSQL = destStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+        let leg2AlightSQL = """
+        SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+               r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+               rs.co, rs.stop_id, rs.seq,
+               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+        FROM route_stops rs
+        JOIN routes r ON r.route_key = rs.route_key
+        WHERE rs.stop_id IN (\(destIDsSQL));
+        """
+
+        var leg2ByRouteCo: [String: Leg2Alight] = [:]
+        stmt = nil
+        if sqlite3_prepare_v2(db, leg2AlightSQL, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let routeNo = columnString(stmt, 1)
+                if blockedRoutes.contains(routeNo.uppercased()) { continue }
+                guard let co = BusOperator(rawValue: columnString(stmt, 9)) else { continue }
+                let stopID = columnString(stmt, 10)
+                guard let aStop = destMap[stopID] else { continue }
+                let seq = Int(sqlite3_column_int(stmt, 11))
+                let totalStops = max(2, Int(sqlite3_column_int(stmt, 12)))
+                if seq <= 1 { continue } // Cannot alight at origin terminus
+
+                let routeKey = columnString(stmt, 0)
+                let walkM = destination.distanceMeters(to: aStop.point)
+                let key = "\(routeKey)|\(co.rawValue)"
+
+                if let existing = leg2ByRouteCo[key], existing.walkMeters <= walkM {
+                    continue
+                }
+
+                let route = parseRoute(stmt: stmt)
+                leg2ByRouteCo[key] = Leg2Alight(
+                    route: route, co: co, alightStop: aStop,
+                    alightSeq: seq, totalStops: totalStops, walkMeters: walkM
+                )
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        guard !leg1ByRouteCo.isEmpty, !leg2ByRouteCo.isEmpty else { return [] }
+
+        // Deduplicate per routeKey (prefer primary operator) to keep query lean
+        let leg1List = Array(Dictionary(leg1ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 }).values)
+        let leg2List = Array(Dictionary(leg2ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 }).values)
+
+        // 3. Build 200m spatial grid of Leg 2 upstream stops (seq < alightSeq)
+        struct GridKey: Hashable { let gx: Int; let gy: Int }
+        func gridKey(lat: Double, lng: Double) -> GridKey {
+            GridKey(gx: Int(floor(lat / 0.0018)), gy: Int(floor(lng / 0.0019)))
+        }
+
+        struct Leg2Node {
+            let leg2: Leg2Alight
+            let stop: BusStopRecord
+            let stopsBetween: Int
+        }
+
+        let leg2Lookup = Dictionary(uniqueKeysWithValues: leg2List.map { ("\($0.route.routeKey)|\($0.co.rawValue)", $0) })
+        let leg2RouteKeysSQL = leg2List.map { "'\($0.route.routeKey.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+        let leg2StopsSQL = """
+        SELECT rs.route_key, rs.co, rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+        FROM route_stops rs
+        JOIN stops s ON s.id = rs.stop_id
+        WHERE rs.route_key IN (\(leg2RouteKeysSQL));
+        """
+
+        var grid: [GridKey: [Leg2Node]] = [:]
+        stmt = nil
+        if sqlite3_prepare_v2(db, leg2StopsSQL, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let rKey = columnString(stmt, 0)
+                let coStr = columnString(stmt, 1)
+                guard let l2 = leg2Lookup["\(rKey)|\(coStr)"] else { continue }
+                let seq = Int(sqlite3_column_int(stmt, 2))
+                guard seq < l2.alightSeq else { continue }
+
+                let stop = BusStopRecord(
+                    id: columnString(stmt, 3),
+                    nameZh: columnString(stmt, 4),
+                    nameEn: columnString(stmt, 5),
+                    lat: sqlite3_column_double(stmt, 6),
+                    lng: sqlite3_column_double(stmt, 7)
+                )
+                let gk = gridKey(lat: stop.lat, lng: stop.lng)
+                grid[gk, default: []].append(Leg2Node(leg2: l2, stop: stop, stopsBetween: l2.alightSeq - seq))
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        // 4. Scan Leg 1 downstream stops (seq > boardSeq) and intersect against 3x3 grid cells (<= 180m)
+        let leg1Lookup = Dictionary(uniqueKeysWithValues: leg1List.map { ("\($0.route.routeKey)|\($0.co.rawValue)", $0) })
+        let leg1RouteKeysSQL = leg1List.map { "'\($0.route.routeKey.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+        let leg1StopsSQL = """
+        SELECT rs.route_key, rs.co, rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+        FROM route_stops rs
+        JOIN stops s ON s.id = rs.stop_id
+        WHERE rs.route_key IN (\(leg1RouteKeysSQL));
+        """
+
+        struct ScoredTransfer {
+            let score: Double
+            let match: TransferRouteMatch
+        }
+
+        var bestByPair: [String: ScoredTransfer] = [:]
+        stmt = nil
+        if sqlite3_prepare_v2(db, leg1StopsSQL, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let rKey = columnString(stmt, 0)
+                let coStr = columnString(stmt, 1)
+                guard let l1 = leg1Lookup["\(rKey)|\(coStr)"] else { continue }
+                let seq = Int(sqlite3_column_int(stmt, 2))
+                guard seq > l1.boardSeq else { continue }
+
+                let t1Stop = BusStopRecord(
+                    id: columnString(stmt, 3),
+                    nameZh: columnString(stmt, 4),
+                    nameEn: columnString(stmt, 5),
+                    lat: sqlite3_column_double(stmt, 6),
+                    lng: sqlite3_column_double(stmt, 7)
+                )
+
+                let dOrigToT1 = origin.distanceMeters(to: t1Stop.point)
+                if dOrigToT1 < 350 { continue } // Don't ride 1 tiny stop just to transfer
+
+                let baseGK = gridKey(lat: t1Stop.lat, lng: t1Stop.lng)
+                for dx in -1...1 {
+                    for dy in -1...1 {
+                        guard let nodes = grid[GridKey(gx: baseGK.gx + dx, gy: baseGK.gy + dy)] else { continue }
+                        for node in nodes {
+                            if node.leg2.route.routeNo == l1.route.routeNo { continue }
+
+                            let transferWalk = (t1Stop.id == node.stop.id)
+                                ? 0.0
+                                : t1Stop.point.distanceMeters(to: node.stop.point)
+                            if transferWalk > 180.0 { continue }
+
+                            let dT2ToDest = node.stop.point.distanceMeters(to: destination)
+                            if dT2ToDest < 350 { continue }
+                            if dOrigToT1 + dT2ToDest > maxDetourDist { continue }
+
+                            let stops1 = seq - l1.boardSeq
+                            let stops2 = node.stopsBetween
+                            // Lower score = better transfer combination
+                            let score = l1.walkMeters * 2.2
+                                + transferWalk * 3.0
+                                + node.leg2.walkMeters * 2.2
+                                + Double(stops1 + stops2) * 190.0
+                                + (dOrigToT1 + dT2ToDest) * 0.45
+
+                            let pairKey = "\(l1.route.routeNo)->\(node.leg2.route.routeNo)"
+                            if let existing = bestByPair[pairKey], existing.score <= score {
+                                continue
+                            }
+
+                            let firstMatch = DirectRouteMatch(
+                                route: l1.route,
+                                boardingStop: l1.boardStop,
+                                alightingStop: t1Stop,
+                                kmbBoardingStopID: kmbBoardByRouteKey[l1.route.routeKey],
+                                ctbBoardingStopID: ctbBoardByRouteKey[l1.route.routeKey],
+                                stopsBetween: stops1,
+                                totalRouteStops: l1.totalStops
+                            )
+                            let tm = TransferRouteMatch(
+                                firstLeg: firstMatch,
+                                secondRoute: node.leg2.route,
+                                transferAlightStop: t1Stop,
+                                transferBoardStop: node.stop,
+                                finalAlightStop: node.leg2.alightStop,
+                                transferWalkMeters: transferWalk,
+                                secondStopsBetween: stops2,
+                                secondTotalRouteStops: node.leg2.totalStops
+                            )
+                            bestByPair[pairKey] = ScoredTransfer(score: score, match: tm)
+                        }
+                    }
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        return bestByPair.values
+            .sorted { $0.score < $1.score }
+            .prefix(maxResults)
+            .map(\.match)
+    }
+
+    private func parseRoute(stmt: OpaquePointer?) -> BusRouteRecord {
+        let routeKey = columnString(stmt, 0)
+        let routeNo = columnString(stmt, 1)
+        let coCSV = columnString(stmt, 2)
+        let operators = coCSV.split(separator: ",").compactMap { BusOperator(rawValue: String($0)) }
+        let boundKMB = columnOptionalString(stmt, 3)
+        let boundCTB = columnOptionalString(stmt, 4)
+        let serviceType = columnString(stmt, 5)
+        let origZh = columnString(stmt, 6)
+        let destZh = columnString(stmt, 7)
+        let journeyMins: Double? = sqlite3_column_type(stmt, 8) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, 8)
+        return BusRouteRecord(
+            routeKey: routeKey,
+            routeNo: routeNo,
+            operators: operators,
+            boundKMB: boundKMB,
+            boundCTB: boundCTB,
+            serviceType: serviceType,
+            origZh: origZh,
+            destZh: destZh,
+            journeyMinutes: journeyMins
+        )
     }
 
     private func queryNearbyStops(db: OpaquePointer?, around center: GeoPoint, radiusMeters: Double) -> [BusStopRecord] {
