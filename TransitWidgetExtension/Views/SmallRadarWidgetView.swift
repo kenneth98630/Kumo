@@ -49,6 +49,23 @@ struct SmallRadarWidgetView: View {
                             .foregroundStyle(tokens.textSecondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+                        if top.isPinned {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                        }
+                    } else if top.isTransferRelay {
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 8, weight: .bold))
+                            Text("續程")
+                                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(tokens.isDark ? tokens.statusCatchable : tokens.accentSkyDeep)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+                        .fixedSize()
                     } else if top.isPinned {
                         HStack(spacing: 2) {
                             Image(systemName: "star.fill")

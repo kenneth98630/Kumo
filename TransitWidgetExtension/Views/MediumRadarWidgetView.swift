@@ -107,13 +107,29 @@ struct MediumRadarWidgetView: View {
                         .minimumScaleFactor(0.8)
                 }
 
-                if candidate.isFarPinned {
-                    Text(String(format: "常用 · 距站 %.1f km", candidate.walkToStopMeters / 1000.0))
+                if candidate.isTransferRelay {
+                    Text("轉乘續程 · 步行 \(candidate.walkToStopMinutes) 分")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(tokens.textMuted)
+                        .foregroundStyle(tokens.isDark ? tokens.statusCatchable : tokens.accentSkyDeep)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                } else if candidate.isFarPinned {
+                    if let transfer = candidate.transfer {
+                        Text(String(format: "轉 %@ · 距站 %.1f km", transfer.secondRouteNo, candidate.walkToStopMeters / 1000.0))
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.textMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text(String(format: "常用 · 距站 %.1f km", candidate.walkToStopMeters / 1000.0))
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.textMuted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
                 } else if let transfer = candidate.transfer {
                     Text("轉 \(transfer.secondRouteNo) (\(transfer.transferStopName)) · 步行 \(candidate.walkToStopMinutes) 分")
                         .font(.system(size: 10, weight: .medium, design: .rounded))

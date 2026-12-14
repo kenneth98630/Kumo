@@ -15,8 +15,8 @@ struct LockScreenRadarView: View {
             let secondary = split.catchable.dropFirst().first
 
             VStack(alignment: .leading, spacing: 3) {
-                // Line 1 (Bold): Destination Icon + Route (or Leg1->Leg2) · Stop Name
-                Text("\(prefix) \(routeTitle(for: top)) · \(top.boardingStopName)")
+                // Line 1 (Bold): Destination Icon (+ ★ if pinned) + Route (or Leg1->Leg2) · Stop Name
+                Text("\(prefix)\(top.isPinned ? " ★" : "") \(routeTitle(for: top)) · \(top.boardingStopName)")
                     .font(.system(.headline, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -53,7 +53,9 @@ struct LockScreenRadarView: View {
 
     private func etaLine(for candidate: RadarCandidate, primary: BusArrival?, secondary: BusArrival?) -> String {
         let distPart: String
-        if candidate.isFarPinned {
+        if candidate.isTransferRelay {
+            distPart = "轉乘續程"
+        } else if candidate.isFarPinned {
             distPart = String(format: "距%.1fkm", candidate.walkToStopMeters / 1000.0)
         } else {
             distPart = "步行\(candidate.walkToStopMinutes)分"

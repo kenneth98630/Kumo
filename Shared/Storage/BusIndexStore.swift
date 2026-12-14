@@ -30,6 +30,15 @@ struct RouteStopOption: Identifiable, Hashable {
     let ctbStopID: String?
 }
 
+struct TransferRouteSuggestion: Identifiable, Hashable {
+    var id: String { route.routeKey }
+    let route: BusRouteRecord
+    let nearestBoardStop: RouteStopOption
+    let distanceFromTransferMeters: Double
+    let reachesDestination: Bool
+    let nearestDestStop: RouteStopOption?
+}
+
 struct IndexMetadata {
     let version: String
     let stopCount: Int
@@ -309,6 +318,151 @@ final class BusIndexStore {
     #endif
 
     // MARK: - Pure Local SQLite Search for Pinned Routes
+    func routeRecord(forKey routeKey: String) -> BusRouteRecord? {
+        guard hasLocalIndex else { return nil }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        let sql = "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE route_key = ? LIMIT 1;"
+        var stmt: OpaquePointer?
+        var result: BusRouteRecord? = nil
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, routeKey, -1, sqliteTransient)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                result = parseRoute(stmt: stmt)
+            }
+        }
+        sqlite3_finalize(stmt)
+        return result
+    }
+
+    /// Recommends transferable KMB/CTB routes passing within `radiusMeters` (default 250m) of a transfer point.
+    /// Routes whose downstream stops reach within 800m of `destinationPoint` are prioritized to the top.
+    func findRoutesNearStop(
+        point: GeoPoint,
+        radiusMeters: Double = 250.0,
+        destinationPoint: GeoPoint? = nil,
+        excludeRouteNo: String? = nil,
+        limit: Int = 40
+    ) -> [TransferRouteSuggestion] {
+        guard hasLocalIndex else { return [] }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            return []
+        }
+        defer { sqlite3_close(db) }
+
+        let nearbyStops = queryNearbyStops(db: db, around: point, radiusMeters: radiusMeters)
+        guard !nearbyStops.isEmpty else { return [] }
+
+        let stopMap = Dictionary(uniqueKeysWithValues: nearbyStops.map { ($0.id, $0) })
+        let idsSQL = nearbyStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+
+        let sql = """
+        SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+               r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+               rs.co, rs.stop_id, rs.seq,
+               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+        FROM route_stops rs
+        JOIN routes r ON r.route_key = rs.route_key
+        WHERE rs.stop_id IN (\(idsSQL));
+        """
+
+        var bestByRouteKey: [String: (route: BusRouteRecord, stop: BusStopRecord, seq: Int, dist: Double)] = [:]
+        var kmbStopByKey: [String: String] = [:]
+        var ctbStopByKey: [String: String] = [:]
+
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let routeNo = columnString(stmt, 1)
+                if let excludeRouteNo, routeNo.uppercased() == excludeRouteNo.uppercased() { continue }
+                let seq = Int(sqlite3_column_int(stmt, 11))
+                let totalStops = max(2, Int(sqlite3_column_int(stmt, 12)))
+                if seq >= totalStops { continue } // Terminus
+
+                let stopID = columnString(stmt, 10)
+                guard let stop = stopMap[stopID] else { continue }
+                let dist = point.distanceMeters(to: stop.point)
+                let routeKey = columnString(stmt, 0)
+                let coStr = columnString(stmt, 9)
+
+                if coStr == "kmb" { kmbStopByKey[routeKey] = stopID }
+                if coStr == "ctb" { ctbStopByKey[routeKey] = stopID }
+
+                if let existing = bestByRouteKey[routeKey], existing.dist <= dist {
+                    continue
+                }
+                let route = parseRoute(stmt: stmt)
+                bestByRouteKey[routeKey] = (route, stop, seq, dist)
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        // Optional: check which of these routes reach within 800m of destinationPoint downstream
+        var reachesDestSet = Set<String>()
+        if let destinationPoint, !bestByRouteKey.isEmpty {
+            let destStops = queryNearbyStops(db: db, around: destinationPoint, radiusMeters: 800.0)
+            if !destStops.isEmpty {
+                let destIDsSQL = destStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+                let keysSQL = bestByRouteKey.keys.map { "'\($0.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+                let checkSQL = """
+                SELECT route_key, MAX(seq) FROM route_stops
+                WHERE route_key IN (\(keysSQL)) AND stop_id IN (\(destIDsSQL))
+                GROUP BY route_key;
+                """
+                var cStmt: OpaquePointer?
+                if sqlite3_prepare_v2(db, checkSQL, -1, &cStmt, nil) == SQLITE_OK {
+                    while sqlite3_step(cStmt) == SQLITE_ROW {
+                        let rk = columnString(cStmt, 0)
+                        let maxDestSeq = Int(sqlite3_column_int(cStmt, 1))
+                        if let board = bestByRouteKey[rk], maxDestSeq > board.seq {
+                            reachesDestSet.insert(rk)
+                        }
+                    }
+                }
+                sqlite3_finalize(cStmt)
+            }
+        }
+
+        let suggestions: [TransferRouteSuggestion] = bestByRouteKey.values.map { item in
+            let opt = RouteStopOption(
+                seq: item.seq,
+                stop: item.stop,
+                kmbStopID: kmbStopByKey[item.route.routeKey],
+                ctbStopID: ctbStopByKey[item.route.routeKey]
+            )
+            return TransferRouteSuggestion(
+                route: item.route,
+                nearestBoardStop: opt,
+                distanceFromTransferMeters: item.dist,
+                reachesDestination: reachesDestSet.contains(item.route.routeKey),
+                nearestDestStop: nil
+            )
+        }
+
+        return suggestions
+            .sorted { lhs, rhs in
+                if lhs.reachesDestination != rhs.reachesDestination {
+                    return lhs.reachesDestination && !rhs.reachesDestination
+                }
+                if abs(lhs.distanceFromTransferMeters - rhs.distanceFromTransferMeters) > 40 {
+                    return lhs.distanceFromTransferMeters < rhs.distanceFromTransferMeters
+                }
+                if lhs.route.routeNo.count != rhs.route.routeNo.count {
+                    return lhs.route.routeNo.count < rhs.route.routeNo.count
+                }
+                return lhs.route.routeNo < rhs.route.routeNo
+            }
+            .prefix(limit)
+            .map { $0 }
+    }
+
     func searchRoutes(query: String, limit: Int = 40) -> [BusRouteRecord] {
         guard hasLocalIndex else { return [] }
         var db: OpaquePointer?

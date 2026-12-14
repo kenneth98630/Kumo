@@ -76,6 +76,44 @@ struct SavedDestination: Codable, Identifiable, Equatable {
     }
 }
 
+struct PinnedTransferLeg: Codable, Equatable {
+    var routeKey: String
+    var routeNo: String
+    var operators: [BusOperator]
+    var boundKMB: String?
+    var boundCTB: String?
+    var serviceType: String
+    var boardingStopID: String
+    var kmbBoardingStopID: String?
+    var ctbBoardingStopID: String?
+    var boardingStopName: String
+    var boardingLat: Double
+    var boardingLng: Double
+    var alightingStopID: String?
+    var alightingStopName: String?
+    var alightingLat: Double?
+    var alightingLng: Double?
+
+    var operatorKind: RouteOperatorKind {
+        if operators.contains(.kmb) && operators.contains(.ctb) {
+            return .joint
+        } else if operators.contains(.ctb) {
+            return .ctb
+        } else {
+            return .kmb
+        }
+    }
+
+    var boardingPoint: GeoPoint {
+        GeoPoint(latitude: boardingLat, longitude: boardingLng)
+    }
+
+    var alightingPoint: GeoPoint? {
+        guard let alightingLat, let alightingLng else { return nil }
+        return GeoPoint(latitude: alightingLat, longitude: alightingLng)
+    }
+}
+
 struct PinnedRoute: Codable, Identifiable, Equatable {
     var id: UUID
     var destinationID: UUID? // nil = applies to all destinations
@@ -91,7 +129,13 @@ struct PinnedRoute: Codable, Identifiable, Equatable {
     var boardingStopName: String
     var boardingLat: Double
     var boardingLng: Double
+    var boardingStopSeq: Int?
+    var alightingStopID: String?
     var alightingStopName: String?
+    var alightingStopSeq: Int?
+    var alightingLat: Double?
+    var alightingLng: Double?
+    var transferLeg: PinnedTransferLeg?
     var alwaysPin: Bool
 
     var operatorKind: RouteOperatorKind {
@@ -106,6 +150,11 @@ struct PinnedRoute: Codable, Identifiable, Equatable {
 
     var boardingPoint: GeoPoint {
         GeoPoint(latitude: boardingLat, longitude: boardingLng)
+    }
+
+    var alightingPoint: GeoPoint? {
+        guard let alightingLat, let alightingLng else { return nil }
+        return GeoPoint(latitude: alightingLat, longitude: alightingLng)
     }
 
     init(
@@ -123,7 +172,13 @@ struct PinnedRoute: Codable, Identifiable, Equatable {
         boardingStopName: String,
         boardingLat: Double,
         boardingLng: Double,
+        boardingStopSeq: Int? = nil,
+        alightingStopID: String? = nil,
         alightingStopName: String? = nil,
+        alightingStopSeq: Int? = nil,
+        alightingLat: Double? = nil,
+        alightingLng: Double? = nil,
+        transferLeg: PinnedTransferLeg? = nil,
         alwaysPin: Bool = false
     ) {
         self.id = id
@@ -140,7 +195,13 @@ struct PinnedRoute: Codable, Identifiable, Equatable {
         self.boardingStopName = boardingStopName
         self.boardingLat = boardingLat
         self.boardingLng = boardingLng
+        self.boardingStopSeq = boardingStopSeq
+        self.alightingStopID = alightingStopID
         self.alightingStopName = alightingStopName
+        self.alightingStopSeq = alightingStopSeq
+        self.alightingLat = alightingLat
+        self.alightingLng = alightingLng
+        self.transferLeg = transferLeg
         self.alwaysPin = alwaysPin
     }
 }
@@ -219,6 +280,23 @@ struct TransferLegInfo: Codable, Equatable {
     let transferStopName: String
     let transferWalkMeters: Double
     let secondStopsBetween: Int
+    let secondArrivals: [BusArrival]?
+
+    init(
+        secondRouteNo: String,
+        secondOperatorKind: RouteOperatorKind,
+        transferStopName: String,
+        transferWalkMeters: Double,
+        secondStopsBetween: Int,
+        secondArrivals: [BusArrival]? = nil
+    ) {
+        self.secondRouteNo = secondRouteNo
+        self.secondOperatorKind = secondOperatorKind
+        self.transferStopName = transferStopName
+        self.transferWalkMeters = transferWalkMeters
+        self.secondStopsBetween = secondStopsBetween
+        self.secondArrivals = secondArrivals
+    }
 }
 
 struct RadarCandidate: Codable, Identifiable, Equatable {
@@ -246,11 +324,12 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
     let arrivals: [BusArrival]
     let transfer: TransferLegInfo?
     let isPinned: Bool
+    let isTransferRelay: Bool
 
     /// True when a pinned route is shown from far away (> 1 km, e.g. `alwaysPin == true`).
     /// Prevents marking all ETAs as "missed" and displays distance in km instead of walk minutes.
     var isFarPinned: Bool {
-        isPinned && walkToStopMeters > 1000.0
+        isPinned && !isTransferRelay && walkToStopMeters > 1000.0
     }
 
     init(
@@ -268,7 +347,8 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         estimatedRideMinutes: Double,
         arrivals: [BusArrival],
         transfer: TransferLegInfo? = nil,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        isTransferRelay: Bool = false
     ) {
         self.routeKey = routeKey
         self.routeNo = routeNo
@@ -285,13 +365,14 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         self.arrivals = arrivals
         self.transfer = transfer
         self.isPinned = isPinned
+        self.isTransferRelay = isTransferRelay
     }
 
     private enum CodingKeys: String, CodingKey {
         case routeKey, routeNo, operatorKind, destinationName
         case boardingStopID, boardingStopName, alightingStopID, alightingStopName
         case walkToStopMeters, walkFromStopMeters, stopsBetween
-        case estimatedRideMinutes, arrivals, transfer, isPinned
+        case estimatedRideMinutes, arrivals, transfer, isPinned, isTransferRelay
     }
 
     init(from decoder: Decoder) throws {
@@ -311,6 +392,7 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         arrivals = try c.decode([BusArrival].self, forKey: .arrivals)
         transfer = try c.decodeIfPresent(TransferLegInfo.self, forKey: .transfer)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        isTransferRelay = try c.decodeIfPresent(Bool.self, forKey: .isTransferRelay) ?? false
     }
 
     var walkToStopMinutes: Int {

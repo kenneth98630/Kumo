@@ -43,11 +43,13 @@ final class RadarEngine {
             usedCached = locResult.usedCachedFallback
         }
 
-        // Partition pinned routes into active (<= 2000m or alwaysPin) vs distant
+        // Partition pinned routes into active (auto-relay at transfer hub, <= 2000m, or alwaysPin) vs distant
         var activePinned: [PinnedRoute] = []
         var distantPinnedCount = 0
         for pinned in relevantPinned {
-            if pinned.alwaysPin {
+            if isAtTransferHub(pinned: pinned, userPoint: currentPoint) {
+                activePinned.append(pinned)
+            } else if pinned.alwaysPin {
                 activePinned.append(pinned)
             } else if let userPoint = currentPoint,
                       userPoint.distanceMeters(to: pinned.boardingPoint) <= 2000.0 {
@@ -227,9 +229,19 @@ final class RadarEngine {
         // Deduplicate directMatches against activePinned (same routeNo & same or <= 120m boarding stop)
         let dedupedDirectMatches = directMatches.filter { match in
             !activePinned.contains { pinned in
+                pinned.transferLeg == nil &&
                 pinned.routeNo.uppercased() == match.route.routeNo.uppercased() &&
                 (pinned.boardingStopID == match.boardingStop.id ||
                  pinned.boardingPoint.distanceMeters(to: match.boardingStop.point) <= 120.0)
+            }
+        }
+
+        // Deduplicate auto 1-transfer matches against custom transfer pinned routes (same Leg 1 + Leg 2 routeNo)
+        let dedupedTransferMatches = transferMatches.filter { tm in
+            !activePinned.contains { pinned in
+                guard let leg2 = pinned.transferLeg else { return false }
+                return pinned.routeNo.uppercased() == tm.firstLeg.route.routeNo.uppercased() &&
+                       leg2.routeNo.uppercased() == tm.secondRoute.routeNo.uppercased()
             }
         }
 
@@ -277,7 +289,7 @@ final class RadarEngine {
                 }
             }
 
-            for tMatch in transferMatches {
+            for tMatch in dedupedTransferMatches {
                 group.addTask {
                     let arrivals = await self.etaClient.fetchArrivals(for: tMatch.firstLeg)
                     let walkTo = userPoint.distanceMeters(to: tMatch.firstLeg.boardingStop.point)
@@ -379,6 +391,13 @@ final class RadarEngine {
         return snapshot
     }
 
+    private func isAtTransferHub(pinned: PinnedRoute, userPoint: GeoPoint?) -> Bool {
+        guard let leg2 = pinned.transferLeg, let userPoint else { return false }
+        let distToLeg2 = userPoint.distanceMeters(to: leg2.boardingPoint)
+        let distToLeg1 = userPoint.distanceMeters(to: pinned.boardingPoint)
+        return distToLeg2 <= 300.0 && distToLeg1 > 500.0
+    }
+
     private func fetchPinnedCandidates(
         _ pinnedRoutes: [PinnedRoute],
         userPoint: GeoPoint?,
@@ -390,10 +409,104 @@ final class RadarEngine {
         let collected: [RadarCandidate] = await withTaskGroup(of: RadarCandidate.self) { group in
             for pinned in pinnedRoutes {
                 group.addTask {
+                    // Case A: Auto-Relay at Transfer Stop (already arrived at Leg 2 boarding stop!)
+                    if let leg2 = pinned.transferLeg, self.isAtTransferHub(pinned: pinned, userPoint: userPoint) {
+                        let leg2Arrivals = await self.etaClient.fetchArrivals(for: leg2)
+                        let walkToLeg2 = userPoint?.distanceMeters(to: leg2.boardingPoint) ?? 100.0
+                        let targetPt = leg2.alightingPoint ?? destination?.coordinate
+                        let rideMeters = targetPt.map { leg2.boardingPoint.distanceMeters(to: $0) } ?? 4000.0
+                        let estRide = max(5.0, (rideMeters * 1.25) / 360.0)
+                        let walkFrom = (leg2.alightingPoint != nil && destination != nil)
+                            ? leg2.alightingPoint!.distanceMeters(to: destination!.coordinate)
+                            : 0.0
+
+                        return RadarCandidate(
+                            routeKey: leg2.routeKey,
+                            routeNo: leg2.routeNo,
+                            operatorKind: leg2.operatorKind,
+                            destinationName: leg2.alightingStopName ?? destination?.name ?? "",
+                            boardingStopID: leg2.boardingStopID,
+                            boardingStopName: leg2.boardingStopName,
+                            alightingStopID: leg2.alightingStopID ?? "",
+                            alightingStopName: leg2.alightingStopName ?? destination?.name ?? "",
+                            walkToStopMeters: walkToLeg2,
+                            walkFromStopMeters: walkFrom,
+                            stopsBetween: 0,
+                            estimatedRideMinutes: estRide,
+                            arrivals: leg2Arrivals,
+                            transfer: nil,
+                            isPinned: true,
+                            isTransferRelay: true
+                        )
+                    }
+
+                    // Case B: Pinned 2-Leg Transfer Route (normal departure phase — fetch BOTH legs concurrently!)
+                    if let leg2 = pinned.transferLeg {
+                        async let leg1ArrivalsTask = self.etaClient.fetchArrivals(for: pinned)
+                        async let leg2ArrivalsTask = self.etaClient.fetchArrivals(for: leg2)
+                        let leg1Arrivals = await leg1ArrivalsTask
+                        let leg2Arrivals = await leg2ArrivalsTask
+
+                        let walkTo = userPoint?.distanceMeters(to: pinned.boardingPoint) ?? 1500.0
+                        let leg1End = pinned.alightingPoint ?? leg2.boardingPoint
+                        let leg1Dist = pinned.boardingPoint.distanceMeters(to: leg1End)
+                        let ride1 = max(4.0, (leg1Dist * 1.25) / 360.0)
+
+                        let transferWalk = leg1End.distanceMeters(to: leg2.boardingPoint)
+                        let transferWalkMin = (transferWalk * AppConstants.detourMultiplier) / AppConstants.walkingSpeedMetersPerMinute
+
+                        let leg2End = leg2.alightingPoint ?? destination?.coordinate
+                        let leg2Dist = leg2End.map { leg2.boardingPoint.distanceMeters(to: $0) } ?? 4000.0
+                        let ride2 = max(4.0, (leg2Dist * 1.25) / 360.0)
+
+                        let walkFrom = (leg2.alightingPoint != nil && destination != nil)
+                            ? leg2.alightingPoint!.distanceMeters(to: destination!.coordinate)
+                            : 0.0
+
+                        let transferInfo = TransferLegInfo(
+                            secondRouteNo: leg2.routeNo,
+                            secondOperatorKind: leg2.operatorKind,
+                            transferStopName: pinned.alightingStopName ?? leg2.boardingStopName,
+                            transferWalkMeters: transferWalk,
+                            secondStopsBetween: 0,
+                            secondArrivals: leg2Arrivals
+                        )
+
+                        return RadarCandidate(
+                            routeKey: pinned.routeKey,
+                            routeNo: pinned.routeNo,
+                            operatorKind: pinned.operatorKind,
+                            destinationName: leg2.alightingStopName ?? destination?.name ?? "",
+                            boardingStopID: pinned.boardingStopID,
+                            boardingStopName: pinned.boardingStopName,
+                            alightingStopID: leg2.alightingStopID ?? "",
+                            alightingStopName: leg2.alightingStopName ?? destination?.name ?? "",
+                            walkToStopMeters: walkTo,
+                            walkFromStopMeters: walkFrom,
+                            stopsBetween: 0,
+                            estimatedRideMinutes: ride1 + transferWalkMin + 6.0 + ride2,
+                            arrivals: leg1Arrivals,
+                            transfer: transferInfo,
+                            isPinned: true,
+                            isTransferRelay: false
+                        )
+                    }
+
+                    // Case C: Direct Pinned Route
                     let arrivals = await self.etaClient.fetchArrivals(for: pinned)
                     let walkTo = userPoint?.distanceMeters(to: pinned.boardingPoint) ?? 1500.0
-                    let distToDest = destination.map { pinned.boardingPoint.distanceMeters(to: $0.coordinate) } ?? 5000.0
-                    let estRide = max(8.0, (distToDest * 1.25) / 360.0)
+                    let endPt = pinned.alightingPoint ?? destination?.coordinate
+                    let rideDist = endPt.map { pinned.boardingPoint.distanceMeters(to: $0) } ?? 5000.0
+                    let estRide = max(5.0, (rideDist * 1.25) / 360.0)
+                    let walkFrom = (pinned.alightingPoint != nil && destination != nil)
+                        ? pinned.alightingPoint!.distanceMeters(to: destination!.coordinate)
+                        : 0.0
+                    let stopsCount: Int
+                    if let bSeq = pinned.boardingStopSeq, let aSeq = pinned.alightingStopSeq, aSeq > bSeq {
+                        stopsCount = aSeq - bSeq
+                    } else {
+                        stopsCount = 0
+                    }
 
                     return RadarCandidate(
                         routeKey: pinned.routeKey,
@@ -402,15 +515,16 @@ final class RadarEngine {
                         destinationName: pinned.alightingStopName ?? destination?.name ?? "",
                         boardingStopID: pinned.boardingStopID,
                         boardingStopName: pinned.boardingStopName,
-                        alightingStopID: "",
+                        alightingStopID: pinned.alightingStopID ?? "",
                         alightingStopName: pinned.alightingStopName ?? destination?.name ?? "",
                         walkToStopMeters: walkTo,
-                        walkFromStopMeters: 0,
-                        stopsBetween: 0,
+                        walkFromStopMeters: walkFrom,
+                        stopsBetween: stopsCount,
                         estimatedRideMinutes: estRide,
                         arrivals: arrivals,
                         transfer: nil,
-                        isPinned: true
+                        isPinned: true,
+                        isTransferRelay: false
                     )
                 }
             }
@@ -421,8 +535,11 @@ final class RadarEngine {
             return list
         }
 
-        // Sort pinned routes: nearby first, then soonest catchable ETA
+        // Sort pinned routes: transfer relay first, then nearby, then soonest catchable ETA
         return collected.sorted { lhs, rhs in
+            if lhs.isTransferRelay != rhs.isTransferRelay {
+                return lhs.isTransferRelay && !rhs.isTransferRelay
+            }
             if abs(lhs.walkToStopMeters - rhs.walkToStopMeters) > 250 {
                 return lhs.walkToStopMeters < rhs.walkToStopMeters
             }

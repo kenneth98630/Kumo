@@ -38,7 +38,26 @@ struct RouteCardView: View {
                             )
                         }
 
-                        if candidate.isPinned {
+                        if candidate.isTransferRelay {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text("轉乘續程")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(tokens.isDark ? tokens.statusCatchable : tokens.accentSkyDeep)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule()
+                                    .fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(tokens.isDark ? tokens.borderStrong : tokens.border, lineWidth: 1)
+                            )
+                            .fixedSize()
+                        } else if candidate.isPinned {
                             HStack(spacing: 3) {
                                 Image(systemName: "star.fill")
                                     .font(.system(size: 9, weight: .bold))
@@ -81,7 +100,7 @@ struct RouteCardView: View {
                         }
                     }
 
-                    Text(candidate.boardingStopName)
+                    Text(stopHeadline)
                         .font(.system(isHero ? .headline : .subheadline, design: .rounded, weight: .semibold))
                         .foregroundStyle(tokens.textPrimary)
                         .lineLimit(1)
@@ -179,7 +198,7 @@ struct RouteCardView: View {
                     Image(systemName: "arrow.triangle.branch")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
-                    Text("於 \(transfer.transferStopName) 轉乘 \(transfer.secondRouteNo) → \(candidate.alightingStopName)")
+                    Text(transferFooterText(transfer))
                         .font(.system(.caption, design: .rounded, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(tokens.textSecondary)
@@ -217,6 +236,24 @@ struct RouteCardView: View {
             x: 0,
             y: isHero ? tokens.shadowY : 4
         )
+    }
+
+    private var stopHeadline: String {
+        if candidate.isPinned && candidate.transfer == nil && !candidate.alightingStopName.isEmpty && candidate.alightingStopName != candidate.boardingStopName {
+            return "\(candidate.boardingStopName) → \(candidate.alightingStopName)"
+        }
+        return candidate.boardingStopName
+    }
+
+    private func transferFooterText(_ transfer: TransferLegInfo) -> String {
+        if let leg2ETAs = transfer.secondArrivals, !leg2ETAs.isEmpty {
+            let mins = leg2ETAs.prefix(2).map { item -> String in
+                let m = item.minutesFrom(now)
+                return m == 0 ? "即將" : "\(m)分"
+            }.joined(separator: " / ")
+            return "轉 \(transfer.secondRouteNo)（\(transfer.transferStopName)）· 即時 \(mins)"
+        }
+        return "於 \(transfer.transferStopName) 轉乘 \(transfer.secondRouteNo) → \(candidate.alightingStopName)"
     }
 
     private func etaHighlightColor(minutes: Int) -> Color {
