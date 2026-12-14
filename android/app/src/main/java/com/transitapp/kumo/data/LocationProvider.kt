@@ -50,7 +50,7 @@ class LocationProvider(
         if (!hasLocationPermission()) {
             val cached = prefsStore.loadLastLocation()
             val latency = (System.currentTimeMillis() - start).toInt()
-            prefsStore.recordLocation(cached, null, latency, cached != nilBool())
+            prefsStore.recordLocation(cached, null, latency, cached != null)
             return LocationFetchResult(cached, null, cached != null, latency)
         }
 
@@ -86,8 +86,6 @@ class LocationProvider(
             LocationFetchResult(cached, null, cached != null, latency)
         }
     }
-
-    private fun nilBool(): Boolean = true
 
     @SuppressLint("MissingPermission")
     private fun getBestLastKnown(): Location? {
