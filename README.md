@@ -1,49 +1,157 @@
-# 🚌 香港巴士「回家雷達」（TransitApp · iOS）
+<div align="center">
 
-一款專為香港通勤族打造的零點擊 **「回家雷達」** iOS 原生應用（SwiftUI + WidgetKit）：
-透過即時定位 + 本地 SQLite 離線索引，在桌面 2×2 / 4×2 與鎖屏小組件上直接顯示**當下最快回家的九巴（KMB）與城巴（Citybus）路線與倒數時間**。
+<img src="TransitApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="116" height="116" alt="Kumo App Icon" style="border-radius: 26px;" />
 
-採用 **Pastel Lab（晴空粉彩） × Pure Graphite（純粹石墨）** 雙主題系統，零伺服器成本、免 API Key。
+# Kumo
 
----
+**Zero-Backend Hong Kong Bus Commute Radar for iOS**  
+*Real-time KMB & Citybus ETAs, offline SQLite 1-transfer routing, interactive WidgetKit switching, and GPS transfer auto-relay.*
 
-## 📁 專案結構
-- `Shared/`：主 App 與 Widget Extension 共用的核心層（`ThemeTokens`、SQLite 離線索引 `BusIndexStore`、九巴/城巴即時 `BusETAClient`、`LocationProvider`、`RadarEngine`、`DebugLogger`）
-- `TransitApp/`：主 App 介面（無實心頂欄 `FloatingPillHeader`、路線焦點卡片、互動地圖標記目的地、設定與無 Mac 真機除錯面板）
-- `TransitWidgetExtension/`：iOS 17+ 桌面 2×2 / 4×2 小組件、鎖屏 `accessoryRectangular` 小組件，以及 `AppIntent` 一鍵刷新（嚴守 < 30MB 記憶體紅線）
-- `project.yml`：XcodeGen 工程設定檔
-- `.github/workflows/build-ipa.yml`：GitHub Actions 免費 macOS 雲端打包 `.ipa` 腳本
-- `scripts/verify_radar.py`：Windows 本地驗證腳本（用真實香港座標測試九巴/城巴即時 ETA 演算法）
+[![CI Build](https://github.com/kenneth98630/TransitApp/actions/workflows/build-ipa.yml/badge.svg)](https://github.com/kenneth98630/TransitApp/actions/workflows/build-ipa.yml)
+[![Latest Release](https://img.shields.io/github/v/release/kenneth98630/TransitApp?color=7CC6FE&label=Release)](https://github.com/kenneth98630/TransitApp/releases/latest)
+[![Platform](https://img.shields.io/badge/iOS-17.0%2B-3B4B64?logo=apple&logoColor=white)](https://developer.apple.com/ios/)
+[![Swift](https://img.shields.io/badge/Swift-5.0%20%7C%20SwiftUI%20%7C%20WidgetKit-F05138?logo=swift&logoColor=white)](https://swift.org)
+[![Dependencies](https://img.shields.io/badge/Dependencies-0%20External-4ADE80)](project.yml)
+[![License](https://img.shields.io/badge/License-MIT-9A9EA9)](LICENSE)
 
----
+[Download Latest IPA](https://github.com/kenneth98630/TransitApp/releases/latest) · [Architecture](#-architecture) · [Engineering Highlights](#-engineering-highlights) · [Build & Run](#-build--installation)
 
-## 🖥️ 純 Windows 開發 → 免費自簽安裝到 iPhone 步驟
-
-### 1. 推送到 GitHub 並雲端打包 `.ipa`
-1. 在 GitHub 建立一個私有或公開倉庫，將 `e:\TransitApp` 推送到 `main` 分支。
-2. 進入倉庫的 **Actions** 頁籤，等待 **Build Unsigned iOS IPA** 執行完成（約 2–3 分鐘）。
-3. 在該次執行的 **Artifacts** 下載 `TransitApp-unsigned-ipa.zip`，解壓得到 `TransitApp-unsigned.ipa`。
-
-### 2. 在 Windows 用免費 Apple ID 自簽裝上 iPhone
-推薦使用 **Sideloadly**（最簡單）或 **SideStore**（支援在 iPhone 上連 Wi-Fi 自動續簽，免每 7 天插線）：
-1. 用 USB 將 iPhone 連接到 Windows 電腦，信任此電腦並開啟 iPhone 的「設定 → 隱私權與安全性 → 開發者模式」。
-2. 打開 Sideloadly，拖入 `TransitApp-unsigned.ipa`，登入你的免費 Apple ID，點 **Start** 完成簽名與安裝。
-   - **App ID 額度說明**：主 App（1 個）+ Widget Extension（1 個）共佔 **2 個 App ID**，完全在免費 Apple ID 的 3 個額度內！
-3. 安裝完成後，前往 iPhone「設定 → 一般 → VPN 與裝置管理」信任你的 Apple ID 憑證。
-
-### 3. 首次使用設定
-1. 打開「回家雷達」App，允許定位權限。
-2. 點「先在地圖標記你的家」，搜尋屋苑或拖動地圖標記位置並儲存。
-3. App 會自動下載九巴與城巴離線站點索引並建立本地 SQLite（約數秒）。
-4. 長按 iPhone 桌面新增 **「香港巴士回家雷達」** 2×2 或 4×2 小組件，即可享受零點擊回家雷達！
-
-> **真機除錯提示**：若想檢查主 App 與 Widget 的 App Group 互通狀態、GPS 精度或九巴/城巴 API 耗時，可在 App 右上角「設定 → 診斷與除錯面板（Developer Debug）」直接檢視並一鍵複製日誌。
+</div>
 
 ---
 
-## 🧪 在 Windows 本地先測試演算法
-```powershell
-python scripts/verify_radar.py
-# 或自訂起點與終點經緯度（例如銅鑼灣 -> 觀塘）：
+## Overview
+
+**Kumo** is a native iOS commute assistant designed for Hong Kong's franchised bus network (**KMB / Long Win** and **Citybus**). Instead of manually searching stops and routes inside ad-heavy official transit apps, Kumo runs an offline **SQLite3** spatial index directly on-device and surfaces the fastest ways to reach your saved destinations (**Home / School / Work**) right on your **Home Screen (2×2 & 4×2)** and **Lock Screen** widgets.
+
+Built with **zero third-party dependencies** and **zero backend server cost**, Kumo consumes Hong Kong Government Open Data (`DATA.GOV.HK`) directly over HTTPS and ships via a reproducible **XcodeGen + GitHub Actions macOS CI** pipeline.
+
+---
+
+## Key Features
+
+- **Zero-Click Commute Radar**: Uses CoreLocation + local SQLite spatial queries to find direct and **1-transfer** bus routes from nearby stops to your active destination, filtering out uncatchable departures based on walking time (`1.3×` urban street detour factor).
+- **Joint-Operated Route Merging**: Concurrently fetches KMB and Citybus ETA APIs via Swift Structured Concurrency (`withTaskGroup`), merging and deduplicating alternating cross-harbour schedules (e.g., Routes `619`, `671`, `101`) with per-operator badges.
+- **Interactive Widgets (`iOS 17+ AppIntents`)**:
+  - **One-Tap Destination Cycling**: Tap the top-left destination pill on any 2×2 or 4×2 widget to cycle `Home → School → Work` without launching the app (`CycleDestinationIntent`).
+  - **Instant Refresh**: Tap the top-right orb (`RefreshRadarIntent`) for on-demand GPS + ETA updates.
+  - **Lock Screen (`accessoryRectangular`)**: Monochrome vibrant-ready layout that tracks the active destination automatically.
+- **Custom Pinned Routes & Transfer Auto-Relay**:
+  - Manually pin favorite direct or **2-leg transfer routes** using instant local SQLite search with automatic nearest-stop GPS highlighting and `250m` transfer hub recommendations.
+  - **GPS Transfer Auto-Relay**: When Kumo detects arrival at your Leg 2 transfer hub (`≤ 300m` to Leg 2 stop, `> 500m` from Leg 1 stop), both the app and widgets automatically switch to show **Leg 2 (`★ 轉乘續程`)** as the primary countdown.
+- **Dual-Theme Design System**: *Sky Cloud Pastel* (Light) × *Pure Neutral Graphite* (Dark), synced across the Main App and Widget Extension with SF Pro Rounded, `.monospacedDigit()`, `.contentTransition(.numericText())`, and `accessibilityReduceMotion` support.
+- **Built-In On-Device Diagnostics**: Includes a Developer Debug sheet displaying live GPS accuracy/latency, App Group container health, SQLite stop/route counts, and the last 10 KMB/CTB HTTP requests with one-tap report export.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph Device["iPhone (iOS 17+)"]
+        App["TransitApp (SwiftUI)<br/>MapKit Picker · Pinned Wizard · Diagnostics"]
+        Widget["TransitWidgetExtension (WidgetKit &lt; 30MB)<br/>2×2 Small · 4×2 Medium · Lock Screen · AppIntents"]
+
+        subgraph Shared["Shared Core Layer (Zero External Dependencies)"]
+            Engine["RadarEngine<br/>Direct + 1-Transfer · Auto-Relay · Scoring"]
+            SQLite["BusIndexStore (C SQLite3)<br/>Spatial Bounding-Box + 200m Grid Hash"]
+            ETA["BusETAClient (async/await)<br/>TaskGroup Concurrency · Joint-Route Merge"]
+            Group["AppGroupStore<br/>Dynamic CMS Provisioning Parser · UserDefaults"]
+        end
+
+        App --> Engine
+        Widget --> Engine
+        Engine --> SQLite
+        Engine --> ETA
+        Engine --> Group
+        SQLite --> Group
+    end
+
+    subgraph OpenData["Hong Kong Open Data (Free, No API Key)"]
+        KMB["KMB / LWB ETA API<br/>data.etabus.gov.hk"]
+        CTB["Citybus v2 ETA API<br/>rt.data.gov.hk"]
+        Static["Daily Bus Route/Stop Index<br/>data.hkbus.app"]
+    end
+
+    ETA -->|HTTPS JSON| KMB
+    ETA -->|HTTPS JSON| CTB
+    App -.->|Main App Only<br/>#if !WIDGET_EXTENSION| Static
+```
+
+---
+
+## Engineering Highlights
+
+| Area | Engineering Challenge | Solution Implemented |
+| :--- | :--- | :--- |
+| **WidgetKit Memory Safety** | iOS enforces a strict **30 MB RAM limit** on Widget Extensions; parsing an ~8 MB full-city bus JSON inside a widget causes OOM crashes. | Compiled the JSON downloader & decoder under `#if !WIDGET_EXTENSION` (`SWIFT_ACTIVE_COMPILATION_CONDITIONS`). The Main App builds a compact `SQLite3` DB in the shared App Group container; Widgets run indexed bounding-box SQL queries using `< 3 MB` RAM and lightweight `LinearGradient` backgrounds. |
+| **Offline 1-Transfer Routing** | Computing bus transfers without paid Google Directions APIs while keeping mobile query latency sub-second. | Implemented a 200m spatial grid-hash join (`BusIndexStore.findOneTransferRoutes`) over SQLite `route_stops`, matching transfer hubs within `180m` walking distance and pruning geographic detours (`1.9×` direct distance cap). |
+| **Resilient API Parsing** | Real-world HK open-data feeds contain mixed JSON types (`serviceType` as both `String` and `Int`), empty string ETAs (`"九巴時段"`), and HTTP ATS redirects. | Built a custom `FlexibleString` `Decodable` wrapper, dual-endpoint HTTPS fallback, and a standalone Python verifier (`scripts/verify_radar.py`) tested against live KMB/CTB payloads. |
+| **Dynamic App Group Resolution** | Sideloading tools (Sideloadly / SideStore) rewrite Bundle IDs & App Group entitlements for free Apple IDs, breaking hardcoded group IDs. | `AppGroupStore` slices the binary CMS wrapper of `embedded.mobileprovision` directly on `Data` (`<?xml`…`</plist>`) to read the exact signed `com.apple.security.application-groups` entitlement at runtime, with Info.plist and Bundle ID fallbacks. |
+| **Reproducible macOS CI/CD** | Developing an iOS app from a Windows workstation without a local Mac. | Declarative `XcodeGen` (`project.yml`) + GitHub Actions (`macos-15`) pipeline builds Release unsigned `.ipa` artifacts and runs automated `plutil` verification on embedded `.appex` and `Info.plist` keys on every push. |
+
+---
+
+## Tech Stack
+
+- **Language & UI**: Swift 5.0, SwiftUI, WidgetKit, AppIntents, MapKit, CoreLocation
+- **Storage**: Native C `SQLite3` (`SQLITE_OPEN_FULLMUTEX`), App Groups (`UserDefaults` + shared container)
+- **Networking**: `URLSession` with Swift Concurrency (`async/await`, `TaskGroup`)
+- **Build & Tooling**: XcodeGen (`project.yml`), GitHub Actions (`macos-15`), Python 3 (`scripts/verify_radar.py`)
+
+---
+
+## Project Structure
+
+```text
+TransitApp/
+├── project.yml                         # Declarative XcodeGen spec (iOS 17+, App + Widget targets)
+├── .github/workflows/build-ipa.yml     # Automated macOS CI -> Release unsigned .ipa + plutil checks
+├── scripts/verify_radar.py             # Live KMB/Citybus API & routing algorithm verifier
+├── Shared/                             # Compiled into both Main App & Widget Extension
+│   ├── Config/AppConstants.swift       # Endpoints, walking speed & detour constants
+│   ├── Models/                         # Codable domain models (backward-compatible decoding)
+│   ├── Storage/
+│   │   ├── AppGroupStore.swift         # Dynamic CMS provisioning App Group resolver & persistence
+│   │   ├── BusIndexStore.swift         # Native SQLite3 spatial index + 1-transfer grid-hash engine
+│   │   └── DebugLogger.swift           # Thread-safe actor logging GPS & last 10 API latencies
+│   ├── Services/
+│   │   ├── BusETAClient.swift          # Concurrent KMB + Citybus ETA client & joint-route merger
+│   │   ├── LocationProvider.swift      # @MainActor CoreLocation with timeout & cached fallback
+│   │   └── RadarEngine.swift           # Scoring, pinned priority, deduplication & transfer auto-relay
+│   ├── Theme/ThemeTokens.swift         # Pastel Lab × Pure Graphite dual-theme tokens
+│   └── Components/OperatorBadge.swift  # KMB / Citybus / Joint-route badges
+├── TransitApp/                         # Main iOS App target (Views, ViewModel, MapPicker, Debug UI)
+└── TransitWidgetExtension/             # WidgetKit Extension (Small, Medium, Lock Screen, AppIntents)
+```
+
+---
+
+## Build & Installation
+
+### Option 1: Install Pre-Built IPA (No Mac Required)
+1. Download `TransitApp-unsigned.ipa` from [GitHub Releases](https://github.com/kenneth98630/TransitApp/releases/latest).
+2. Sideload onto an iPhone (iOS 17+) using **Sideloadly** (keep *Use automatic bundle ID* enabled; do **not** remove App Extensions).
+3. Trust your Apple ID profile in **Settings → General → VPN & Device Management** and enable **Developer Mode**.
+
+### Option 2: Build from Source with Xcode (macOS)
+```bash
+brew install xcodegen
+xcodegen generate
+open TransitApp.xcodeproj
+```
+Select your signing team for both `TransitApp` and `TransitWidgetExtension`, then build & run on an iOS 17+ device.
+
+### Local Algorithm Verification (Windows / macOS / Linux)
+Test the KMB + Citybus spatial matching and live ETA merging directly from the terminal:
+```bash
 python scripts/verify_radar.py --from 22.2800,114.1845 --to 22.3122,114.2251 --radius 500
 ```
+
+---
+
+## Data Attribution & License
+
+- Real-time bus arrival data is sourced from the **HKSAR Government Open Data Portal (`DATA.GOV.HK`)** — KMB / Long Win Bus and Citybus public APIs.
+- Daily static route/stop mappings utilize the open-source [hk-bus-crawling](https://github.com/hkbus/hk-bus-crawling) dataset.
+- Released under the [MIT License](LICENSE).
