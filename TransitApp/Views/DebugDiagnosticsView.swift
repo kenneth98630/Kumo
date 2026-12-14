@@ -38,11 +38,19 @@ struct DebugDiagnosticsView: View {
                     VStack(spacing: 14) {
                         // System & App Group Status
                         diagCard(title: "App Group 與 SQLite 索引") {
+                            diagRow(label: "Bundle ID", value: diagnostics.bundleIdentifier.isEmpty ? "-" : diagnostics.bundleIdentifier)
                             diagRow(
-                                label: "App Group 互通",
-                                value: diagnostics.appGroupAccessible ? "正常 (\(diagnostics.resolvedAppGroupID))" : "不可用（\(diagnostics.resolvedAppGroupID)）",
+                                label: "Profile App Groups",
+                                value: diagnostics.provisionedAppGroups.isEmpty ? "無（免費自簽可能未含）" : diagnostics.provisionedAppGroups.joined(separator: ", "),
+                                valueColor: diagnostics.provisionedAppGroups.isEmpty ? tokens.statusWarning : tokens.textPrimary
+                            )
+                            diagRow(label: "最終選定 Group ID", value: diagnostics.resolvedAppGroupID)
+                            diagRow(
+                                label: "containerURL 掛載",
+                                value: diagnostics.appGroupAccessible ? "OK（正常互通）" : "NIL（獨立沙盒）",
                                 valueColor: diagnostics.appGroupAccessible ? tokens.statusCatchable : tokens.statusMissed
                             )
+                            diagRow(label: "已存目的地數量", value: "\(diagnostics.savedDestinationCount) 個")
                             diagRow(label: "最後寫入來源", value: diagnostics.appGroupLastWriteBy)
                             diagRow(label: "SQLite 站點總數", value: "\(diagnostics.sqliteStopCount)")
                             diagRow(label: "SQLite 路線總數", value: "\(diagnostics.sqliteRouteCount)")

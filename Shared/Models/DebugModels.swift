@@ -41,6 +41,9 @@ struct DiagnosticsSnapshot: Codable, Equatable {
 
     var appGroupAccessible: Bool = false
     var resolvedAppGroupID: String = AppConstants.appGroupID
+    var bundleIdentifier: String = ""
+    var provisionedAppGroups: [String] = []
+    var savedDestinationCount: Int = 0
     var appGroupLastWriteBy: String = "尚未寫入"
     var appGroupLastWriteAt: Date?
 
@@ -50,12 +53,47 @@ struct DiagnosticsSnapshot: Codable, Equatable {
 
     var recentAPICalls: [APICallLogEntry] = []
 
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case lastLatitude, lastLongitude, lastAccuracyMeters, lastLocationLatencyMs
+        case lastLocationTimestamp, usedCachedFallback
+        case appGroupAccessible, resolvedAppGroupID, bundleIdentifier, provisionedAppGroups
+        case savedDestinationCount, appGroupLastWriteBy, appGroupLastWriteAt
+        case sqliteStopCount, sqliteRouteCount, indexVersion, recentAPICalls
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastLatitude = try c.decodeIfPresent(Double.self, forKey: .lastLatitude)
+        lastLongitude = try c.decodeIfPresent(Double.self, forKey: .lastLongitude)
+        lastAccuracyMeters = try c.decodeIfPresent(Double.self, forKey: .lastAccuracyMeters)
+        lastLocationLatencyMs = try c.decodeIfPresent(Int.self, forKey: .lastLocationLatencyMs)
+        lastLocationTimestamp = try c.decodeIfPresent(Date.self, forKey: .lastLocationTimestamp)
+        usedCachedFallback = try c.decodeIfPresent(Bool.self, forKey: .usedCachedFallback) ?? false
+        appGroupAccessible = try c.decodeIfPresent(Bool.self, forKey: .appGroupAccessible) ?? false
+        resolvedAppGroupID = try c.decodeIfPresent(String.self, forKey: .resolvedAppGroupID) ?? AppConstants.appGroupID
+        bundleIdentifier = try c.decodeIfPresent(String.self, forKey: .bundleIdentifier) ?? ""
+        provisionedAppGroups = try c.decodeIfPresent([String].self, forKey: .provisionedAppGroups) ?? []
+        savedDestinationCount = try c.decodeIfPresent(Int.self, forKey: .savedDestinationCount) ?? 0
+        appGroupLastWriteBy = try c.decodeIfPresent(String.self, forKey: .appGroupLastWriteBy) ?? "尚未寫入"
+        appGroupLastWriteAt = try c.decodeIfPresent(Date.self, forKey: .appGroupLastWriteAt)
+        sqliteStopCount = try c.decodeIfPresent(Int.self, forKey: .sqliteStopCount) ?? 0
+        sqliteRouteCount = try c.decodeIfPresent(Int.self, forKey: .sqliteRouteCount) ?? 0
+        indexVersion = try c.decodeIfPresent(String.self, forKey: .indexVersion) ?? "未下載"
+        recentAPICalls = try c.decodeIfPresent([APICallLogEntry].self, forKey: .recentAPICalls) ?? []
+    }
+
     func formattedTextReport() -> String {
         let df = ISO8601DateFormatter()
         var lines: [String] = []
         lines.append("=== Kumo 香港巴士診斷報告 ===")
         lines.append("匯出時間: \(df.string(from: Date()))")
-        lines.append("App Group (\(resolvedAppGroupID)): \(appGroupAccessible ? "正常互通" : "不可用（請檢查簽名設定）")")
+        lines.append("Bundle ID: \(bundleIdentifier)")
+        lines.append("Provisioning App Groups: \(provisionedAppGroups.isEmpty ? "(無)" : provisionedAppGroups.joined(separator: ", "))")
+        lines.append("最終選定 Group ID: \(resolvedAppGroupID)")
+        lines.append("containerURL 掛載: \(appGroupAccessible ? "OK（正常互通）" : "NIL（未掛載共享容器）")")
+        lines.append("已存目的地數量: \(savedDestinationCount)")
         lines.append("最後寫入來源: \(appGroupLastWriteBy) @ \(appGroupLastWriteAt.map { df.string(from: $0) } ?? "-")")
         lines.append("SQLite 索引: 版本 \(indexVersion) | 站點數 \(sqliteStopCount) | 路線數 \(sqliteRouteCount)")
         if let lat = lastLatitude, let lng = lastLongitude {

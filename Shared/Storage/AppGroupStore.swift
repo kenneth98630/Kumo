@@ -7,6 +7,9 @@ final class AppGroupStore {
     let isAppGroupAvailable: Bool
     let resolvedAppGroupID: String
     let containerURL: URL
+    let bundleIdentifier: String
+    let provisionedAppGroups: [String]
+    let triedCandidates: [String]
 
     private enum Keys {
         static let preferences = "radar.preferences.v1"
@@ -15,6 +18,15 @@ final class AppGroupStore {
         static let snapshot = "radar.snapshot.v1"
         static let lastLocation = "radar.lastLocation.v1"
         static let diagnostics = "radar.diagnostics.v1"
+    }
+
+    private enum Files {
+        static let preferences = "kumo_preferences.json"
+        static let destinations = "kumo_destinations.json"
+        static let pinnedRoutes = "kumo_pinned_routes.json"
+        static let snapshot = "kumo_snapshot.json"
+        static let lastLocation = "kumo_last_location.json"
+        static let diagnostics = "kumo_diagnostics.json"
     }
 
     private let encoder: JSONEncoder = {
@@ -30,25 +42,29 @@ final class AppGroupStore {
     }()
 
     private init() {
-        let candidates = Self.discoverAppGroupCandidates()
+        self.bundleIdentifier = Bundle.main.bundleIdentifier ?? "(unknown)"
+        let provGroups = Self.readAllProvisionedAppGroups()
+        self.provisionedAppGroups = provGroups
+
+        let candidates = Self.discoverAppGroupCandidates(provisionedGroups: provGroups)
+        self.triedCandidates = candidates
+
         var matchedID: String?
         var matchedURL: URL?
-        var matchedDefaults: UserDefaults?
 
+        // Strictly verify containerURL != nil (UserDefaults(suiteName:) alone silently falls back!)
         for candidate in candidates {
-            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: candidate),
-               let groupDefaults = UserDefaults(suiteName: candidate) {
+            if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: candidate) {
                 matchedID = candidate
                 matchedURL = url
-                matchedDefaults = groupDefaults
                 break
             }
         }
 
-        if let matchedID, let matchedURL, let matchedDefaults {
+        if let matchedID, let matchedURL {
             self.resolvedAppGroupID = matchedID
-            self.defaults = matchedDefaults
             self.containerURL = matchedURL
+            self.defaults = UserDefaults(suiteName: matchedID) ?? .standard
             self.isAppGroupAvailable = true
         } else {
             self.resolvedAppGroupID = candidates.first ?? AppConstants.appGroupID
@@ -59,37 +75,45 @@ final class AppGroupStore {
         }
     }
 
-    /// Dynamically resolves the active App Group ID so Sideloadly / SideStore / AltStore
-    /// free-Apple-ID bundle & group rewrites work out of the box without hardcoding.
-    private static func discoverAppGroupCandidates() -> [String] {
+    /// Compact 1-line diagnostic tail for Widget empty states (e.g. `G:4K89 · C:OK · D:2`)
+    var widgetDiagnosticTag: String {
+        let tail = String(resolvedAppGroupID.suffix(6))
+        let cFlag = isAppGroupAvailable ? "OK" : "NIL"
+        let dCount = loadDestinations().count
+        return "G:\(tail) · C:\(cFlag) · D:\(dCount)"
+    }
+
+    // MARK: - Sideloadly / SideStore / Xcode Dynamic App Group Discovery
+    private static func discoverAppGroupCandidates(provisionedGroups: [String]) -> [String] {
         var candidates: [String] = []
         func appendUnique(_ id: String?) {
             guard let id, !id.isEmpty, !candidates.contains(id) else { return }
             candidates.append(id)
         }
 
-        // 1. Authoritative: parse embedded.mobileprovision Entitlements -> com.apple.security.application-groups
-        if let provGroups = readAppGroupsFromEmbeddedProvision() {
-            for g in provGroups { appendUnique(g) }
+        // 1. Authoritative: embedded.mobileprovision Entitlements -> com.apple.security.application-groups
+        for g in provisionedGroups {
+            appendUnique(g)
         }
 
-        // 2. SideStore / AltStore Info.plist convention (ALTAppGroups) & custom AppGroupIdentifier
-        if let altGroups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
-            for g in altGroups { appendUnique(g) }
-        }
-        if let infoGroup = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String {
-            appendUnique(infoGroup)
-        }
-
-        // 3. Derived from rewritten Bundle ID (strips .widget suffix inside Widget Extension)
-        if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
-            let mainBundleID: String
-            if bundleID.hasSuffix(".widget") {
-                mainBundleID = String(bundleID.dropLast(".widget".count))
-            } else {
-                mainBundleID = bundleID
+        // 2. Info.plist conventions (Bundle.main + Host .app if running inside .appex)
+        for bundle in candidateBundles() {
+            if let altGroups = bundle.object(forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+                for g in altGroups { appendUnique(g) }
             }
-            appendUnique("group.\(mainBundleID)")
+            if let infoGroup = bundle.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String {
+                appendUnique(infoGroup)
+            }
+        }
+
+        // 3. Smart Bundle ID derivation (handles BOTH `...TEAMID.widget` AND `...widget.TEAMID`!)
+        if let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
+            for derived in deriveGroupIDs(from: bundleID) {
+                appendUnique(derived)
+            }
+        }
+        if let hostBundleID = hostAppBundle()?.bundleIdentifier, !hostBundleID.isEmpty {
+            appendUnique("group.\(hostBundleID)")
         }
 
         // 4. Default constant fallback
@@ -97,8 +121,55 @@ final class AppGroupStore {
         return candidates
     }
 
-    private static func readAppGroupsFromEmbeddedProvision() -> [String]? {
-        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+    /// Strips `.widget` regardless of whether Sideloadly appended the Team ID before or after `.widget`.
+    private static func deriveGroupIDs(from bundleID: String) -> [String] {
+        var results: [String] = []
+        // Case A: com.transitapp.homeradar.TEAMID.widget -> com.transitapp.homeradar.TEAMID
+        if bundleID.hasSuffix(".widget") {
+            let stripped = String(bundleID.dropLast(".widget".count))
+            results.append("group.\(stripped)")
+        }
+        // Case B: com.transitapp.homeradar.widget.TEAMID -> com.transitapp.homeradar.TEAMID
+        if bundleID.contains(".widget.") {
+            let stripped = bundleID.replacingOccurrences(of: ".widget.", with: ".")
+            results.append("group.\(stripped)")
+        }
+        // Case C: direct group.<bundleID>
+        results.append("group.\(bundleID)")
+        return results
+    }
+
+    private static func hostAppBundle() -> Bundle? {
+        guard Bundle.main.bundleURL.pathExtension == "appex" else { return nil }
+        // PlugIns/TransitWidgetExtension.appex -> TransitApp.app
+        let hostURL = Bundle.main.bundleURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        return Bundle(url: hostURL)
+    }
+
+    private static func candidateBundles() -> [Bundle] {
+        var list = [Bundle.main]
+        if let host = hostAppBundle() {
+            list.append(host)
+        }
+        return list
+    }
+
+    private static func readAllProvisionedAppGroups() -> [String] {
+        var groups: [String] = []
+        for bundle in candidateBundles() {
+            if let found = readAppGroupsFromEmbeddedProvision(in: bundle) {
+                for g in found where !groups.contains(g) {
+                    groups.append(g)
+                }
+            }
+        }
+        return groups
+    }
+
+    private static func readAppGroupsFromEmbeddedProvision(in bundle: Bundle) -> [String]? {
+        guard let url = bundle.url(forResource: "embedded", withExtension: "mobileprovision"),
               let rawData = try? Data(contentsOf: url) else {
             return nil
         }
@@ -128,9 +199,24 @@ final class AppGroupStore {
         containerURL.appendingPathComponent("bus_index.sqlite")
     }
 
+    // MARK: - Dual-Write / File-First Persistence (Eliminates cross-process cfprefsd caching lag)
+    private func readSharedData(fileName: String, defaultsKey: String) -> Data? {
+        let fileURL = containerURL.appendingPathComponent(fileName)
+        if let fileData = try? Data(contentsOf: fileURL), !fileData.isEmpty {
+            return fileData
+        }
+        return defaults.data(forKey: defaultsKey)
+    }
+
+    private func writeSharedData(_ data: Data, fileName: String, defaultsKey: String) {
+        let fileURL = containerURL.appendingPathComponent(fileName)
+        try? data.write(to: fileURL, options: [.atomic])
+        defaults.set(data, forKey: defaultsKey)
+    }
+
     // MARK: - Preferences
     func loadPreferences() -> UserPreferences {
-        guard let data = defaults.data(forKey: Keys.preferences),
+        guard let data = readSharedData(fileName: Files.preferences, defaultsKey: Keys.preferences),
               let prefs = try? decoder.decode(UserPreferences.self, from: data) else {
             return UserPreferences()
         }
@@ -139,14 +225,14 @@ final class AppGroupStore {
 
     func savePreferences(_ prefs: UserPreferences, source: String = "MainApp") {
         if let data = try? encoder.encode(prefs) {
-            defaults.set(data, forKey: Keys.preferences)
+            writeSharedData(data, fileName: Files.preferences, defaultsKey: Keys.preferences)
             touchDiagnosticsWrite(source: source)
         }
     }
 
     // MARK: - Destinations
     func loadDestinations() -> [SavedDestination] {
-        guard let data = defaults.data(forKey: Keys.destinations),
+        guard let data = readSharedData(fileName: Files.destinations, defaultsKey: Keys.destinations),
               let list = try? decoder.decode([SavedDestination].self, from: data) else {
             return []
         }
@@ -155,14 +241,14 @@ final class AppGroupStore {
 
     func saveDestinations(_ list: [SavedDestination], source: String = "MainApp") {
         if let data = try? encoder.encode(list) {
-            defaults.set(data, forKey: Keys.destinations)
+            writeSharedData(data, fileName: Files.destinations, defaultsKey: Keys.destinations)
             touchDiagnosticsWrite(source: source)
         }
     }
 
     // MARK: - Pinned Routes
     func loadPinnedRoutes() -> [PinnedRoute] {
-        guard let data = defaults.data(forKey: Keys.pinnedRoutes),
+        guard let data = readSharedData(fileName: Files.pinnedRoutes, defaultsKey: Keys.pinnedRoutes),
               let list = try? decoder.decode([PinnedRoute].self, from: data) else {
             return []
         }
@@ -171,7 +257,7 @@ final class AppGroupStore {
 
     func savePinnedRoutes(_ list: [PinnedRoute], source: String = "MainApp") {
         if let data = try? encoder.encode(list) {
-            defaults.set(data, forKey: Keys.pinnedRoutes)
+            writeSharedData(data, fileName: Files.pinnedRoutes, defaultsKey: Keys.pinnedRoutes)
             touchDiagnosticsWrite(source: source)
         }
     }
@@ -225,7 +311,7 @@ final class AppGroupStore {
 
     // MARK: - Cached Radar Snapshot
     func loadSnapshot() -> RadarSnapshot? {
-        guard let data = defaults.data(forKey: Keys.snapshot),
+        guard let data = readSharedData(fileName: Files.snapshot, defaultsKey: Keys.snapshot),
               let snap = try? decoder.decode(RadarSnapshot.self, from: data) else {
             return nil
         }
@@ -234,14 +320,14 @@ final class AppGroupStore {
 
     func saveSnapshot(_ snapshot: RadarSnapshot, source: String) {
         if let data = try? encoder.encode(snapshot) {
-            defaults.set(data, forKey: Keys.snapshot)
+            writeSharedData(data, fileName: Files.snapshot, defaultsKey: Keys.snapshot)
             touchDiagnosticsWrite(source: source)
         }
     }
 
     // MARK: - Last Known Location
     func loadLastLocation() -> GeoPoint? {
-        guard let data = defaults.data(forKey: Keys.lastLocation),
+        guard let data = readSharedData(fileName: Files.lastLocation, defaultsKey: Keys.lastLocation),
               let pt = try? decoder.decode(GeoPoint.self, from: data) else {
             return nil
         }
@@ -250,14 +336,14 @@ final class AppGroupStore {
 
     func saveLastLocation(_ point: GeoPoint) {
         if let data = try? encoder.encode(point) {
-            defaults.set(data, forKey: Keys.lastLocation)
+            writeSharedData(data, fileName: Files.lastLocation, defaultsKey: Keys.lastLocation)
         }
     }
 
     // MARK: - Diagnostics
     func loadDiagnostics() -> DiagnosticsSnapshot {
         var diag: DiagnosticsSnapshot
-        if let data = defaults.data(forKey: Keys.diagnostics),
+        if let data = readSharedData(fileName: Files.diagnostics, defaultsKey: Keys.diagnostics),
            let decoded = try? decoder.decode(DiagnosticsSnapshot.self, from: data) {
             diag = decoded
         } else {
@@ -265,6 +351,9 @@ final class AppGroupStore {
         }
         diag.appGroupAccessible = isAppGroupAvailable
         diag.resolvedAppGroupID = resolvedAppGroupID
+        diag.bundleIdentifier = bundleIdentifier
+        diag.provisionedAppGroups = provisionedAppGroups
+        diag.savedDestinationCount = loadDestinations().count
         return diag
     }
 
@@ -272,8 +361,10 @@ final class AppGroupStore {
         var copy = diag
         copy.appGroupAccessible = isAppGroupAvailable
         copy.resolvedAppGroupID = resolvedAppGroupID
+        copy.bundleIdentifier = bundleIdentifier
+        copy.provisionedAppGroups = provisionedAppGroups
         if let data = try? encoder.encode(copy) {
-            defaults.set(data, forKey: Keys.diagnostics)
+            writeSharedData(data, fileName: Files.diagnostics, defaultsKey: Keys.diagnostics)
         }
     }
 

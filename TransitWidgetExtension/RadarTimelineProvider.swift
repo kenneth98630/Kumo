@@ -6,6 +6,7 @@ struct RadarWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: RadarSnapshot
     let themePreference: AppThemePreference
+    let diagnosticTag: String
 }
 
 struct RadarTimelineProvider: TimelineProvider {
@@ -13,7 +14,8 @@ struct RadarTimelineProvider: TimelineProvider {
         RadarWidgetEntry(
             date: Date(),
             snapshot: Self.sampleSnapshot(now: Date()),
-            themePreference: AppGroupStore.shared.loadPreferences().theme
+            themePreference: AppGroupStore.shared.loadPreferences().theme,
+            diagnosticTag: AppGroupStore.shared.widgetDiagnosticTag
         )
     }
 
@@ -21,16 +23,30 @@ struct RadarTimelineProvider: TimelineProvider {
         let now = Date()
         let prefs = AppGroupStore.shared.loadPreferences()
         let cached = AppGroupStore.shared.loadSnapshot() ?? Self.sampleSnapshot(now: now)
-        completion(RadarWidgetEntry(date: now, snapshot: cached, themePreference: prefs.theme))
+        completion(RadarWidgetEntry(
+            date: now,
+            snapshot: cached,
+            themePreference: prefs.theme,
+            diagnosticTag: AppGroupStore.shared.widgetDiagnosticTag
+        ))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<RadarWidgetEntry>) -> Void) {
         Task {
             let now = Date()
             let prefs = AppGroupStore.shared.loadPreferences()
+            let diagTag = AppGroupStore.shared.widgetDiagnosticTag
 
             // Strictly never download or parse hk-bus-crawling JSON inside Widget Extension (30MB RAM limit).
             guard BusIndexStore.shared.hasLocalIndex else {
+                // If Main App already saved a cached snapshot with candidates in the shared container, display it!
+                if let cached = AppGroupStore.shared.loadSnapshot(), !cached.candidates.isEmpty {
+                    let entry = RadarWidgetEntry(date: now, snapshot: cached, themePreference: prefs.theme, diagnosticTag: diagTag)
+                    let nextReload = Calendar.current.date(byAdding: .minute, value: 15, to: now) ?? now.addingTimeInterval(900)
+                    completion(Timeline(entries: [entry], policy: .after(nextReload)))
+                    return
+                }
+
                 let resolvedDest = AppGroupStore.shared.resolveActiveDestination(at: now)
                 let promptSnapshot = RadarSnapshot(
                     updatedAt: now,
@@ -40,11 +56,11 @@ struct RadarTimelineProvider: TimelineProvider {
                     isAutoSelectedDestination: resolvedDest.isAuto,
                     candidates: [],
                     statusMessage: resolvedDest.destination == nil
-                        ? "請先開啟主 App 標記「家」的位置"
+                        ? "請先開啟主 App 標記目的地"
                         : "請先開啟主 App 下載巴士站點索引",
                     indexVersion: nil
                 )
-                let entry = RadarWidgetEntry(date: now, snapshot: promptSnapshot, themePreference: prefs.theme)
+                let entry = RadarWidgetEntry(date: now, snapshot: promptSnapshot, themePreference: prefs.theme, diagnosticTag: diagTag)
                 let nextReload = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
                 completion(Timeline(entries: [entry], policy: .after(nextReload)))
                 return
@@ -52,6 +68,7 @@ struct RadarTimelineProvider: TimelineProvider {
 
             let fresh = await RadarEngine.shared.refreshSnapshot(source: "Widget")
             let tickBase = Date()
+            let freshDiagTag = AppGroupStore.shared.widgetDiagnosticTag
 
             // Emit 1-minute countdown ticks for the next 15 minutes using the fetched ETAs
             var entries: [RadarWidgetEntry] = []
@@ -61,7 +78,8 @@ struct RadarTimelineProvider: TimelineProvider {
                     RadarWidgetEntry(
                         date: tickDate,
                         snapshot: fresh,
-                        themePreference: prefs.theme
+                        themePreference: prefs.theme,
+                        diagnosticTag: freshDiagTag
                     )
                 )
             }

@@ -196,6 +196,12 @@ struct SmallRadarWidgetView: View {
                 .lineLimit(3)
                 .minimumScaleFactor(0.85)
             Spacer()
+            Text(entry.diagnosticTag)
+                .font(.system(size: 8, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tokens.textMuted.opacity(0.75))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
     }
 

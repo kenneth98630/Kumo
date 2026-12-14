@@ -65,6 +65,12 @@ struct MediumRadarWidgetView: View {
                     .foregroundStyle(tokens.textSecondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                 Spacer(minLength: 4)
+                Text(entry.diagnosticTag)
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(tokens.textMuted.opacity(0.75))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .lineLimit(1)
             } else {
                 // Strictly aligned 3-column Top 3 rows
                 VStack(spacing: 6) {
