@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_HK</string>
 	<key>CFBundleDisplayName</key>
-	<string>回家雷達小組件</string>
+	<string>Kumo 小組件</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

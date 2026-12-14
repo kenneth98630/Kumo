@@ -3,7 +3,7 @@ import AppIntents
 import WidgetKit
 
 struct RefreshRadarIntent: AppIntent {
-    static var title: LocalizedStringResource = "重新整理回家雷達"
+    static var title: LocalizedStringResource = "重新整理 Kumo"
     static var description = IntentDescription("即時更新定位與香港巴士到站時間")
 
     func perform() async throws -> some IntentResult {

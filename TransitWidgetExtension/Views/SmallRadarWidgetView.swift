@@ -104,7 +104,7 @@ struct SmallRadarWidgetView: View {
     private var fallbackView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("回家雷達")
+                Text("Kumo")
                     .font(.system(.caption, design: .rounded, weight: .bold))
                     .foregroundStyle(tokens.textPrimary)
                 Spacer()

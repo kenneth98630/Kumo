@@ -40,7 +40,7 @@ struct HomeRadarWidget: Widget {
         StaticConfiguration(kind: kind, provider: RadarTimelineProvider()) { entry in
             HomeRadarWidgetEntryView(entry: entry)
         }
-        .configurationDisplayName("香港巴士回家雷達")
+        .configurationDisplayName("Kumo")
         .description("即時定位，一眼看清最快回家的九巴與城巴到站倒數。")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular])
     }

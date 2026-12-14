@@ -31,7 +31,7 @@ struct LockScreenRadarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 2) {
-                Text("回家雷達")
+                Text("Kumo")
                     .font(.system(.headline, design: .rounded, weight: .bold))
                 Text(entry.snapshot.statusMessage ?? "暫無直達班次")
                     .font(.system(.caption, design: .rounded))

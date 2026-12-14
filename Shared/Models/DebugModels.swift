@@ -53,7 +53,7 @@ struct DiagnosticsSnapshot: Codable, Equatable {
     func formattedTextReport() -> String {
         let df = ISO8601DateFormatter()
         var lines: [String] = []
-        lines.append("=== 香港巴士「回家雷達」診斷報告 ===")
+        lines.append("=== Kumo 香港巴士診斷報告 ===")
         lines.append("匯出時間: \(df.string(from: Date()))")
         lines.append("App Group (\(resolvedAppGroupID)): \(appGroupAccessible ? "正常互通" : "不可用（請檢查簽名設定）")")
         lines.append("最後寫入來源: \(appGroupLastWriteBy) @ \(appGroupLastWriteAt.map { df.string(from: $0) } ?? "-")")

@@ -14,7 +14,7 @@ struct MediumRadarWidgetView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
 
-                Text("\(entry.snapshot.destination?.name ?? "回家")雷達")
+                Text("Kumo · \(entry.snapshot.destination?.name ?? "回家")")
                     .font(.system(.caption, design: .rounded, weight: .bold))
                     .foregroundStyle(tokens.textPrimary)
                     .lineLimit(1)
