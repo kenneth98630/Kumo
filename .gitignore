@@ -1,0 +1,33 @@
+# Local HK bus verifier cache & databases
+scripts/.hk_bus_index_cache.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Xcode & iOS build artifacts
+build/
+DerivedData/
+*.ipa
+*.xcarchive
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+
+# Signing & Secrets (never commit to Public repo)
+*.mobileprovision
+*.p12
+*.cer
+.env
+.env.*
+
+# OS Junk
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,165 @@
+import SwiftUI
+
+struct RouteCardView: View {
+    let candidate: RadarCandidate
+    let tokens: ThemeTokens
+    let now: Date
+    let isHero: Bool
+
+    var body: some View {
+        let split = candidate.splitArrivals(at: now)
+        let primary = split.catchable.first
+        let secondary = Array(split.catchable.dropFirst().prefix(2))
+        let missedFirst = split.missed.first
+        let totalMins = Int(round(candidate.estimatedTotalMinutes(at: now)))
+
+        VStack(alignment: .leading, spacing: isHero ? 12 : 8) {
+            HStack(alignment: .center, spacing: 10) {
+                // Left: Route Badge + Boarding Stop Info
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        OperatorBadge(
+                            routeNo: candidate.routeNo,
+                            operatorKind: candidate.operatorKind,
+                            tokens: tokens,
+                            compact: !isHero
+                        )
+
+                        if isHero {
+                            Text("最快方案")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSakuraDeep)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(tokens.isDark ? tokens.controlSurface : tokens.accentSakuraSoft)
+                                )
+                                .fixedSize()
+                        }
+
+                        if let missed = missedFirst {
+                            Text("\(missed.minutesFrom(now))分(趕不上)")
+                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .strikethrough()
+                                .foregroundStyle(tokens.textMuted)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                    }
+
+                    Text(candidate.boardingStopName)
+                        .font(.system(isHero ? .headline : .subheadline, design: .rounded, weight: .semibold))
+                        .foregroundStyle(tokens.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+
+                    HStack(spacing: 6) {
+                        Label("步行 \(candidate.walkToStopMinutes) 分", systemImage: "figure.walk")
+                            .monospacedDigit()
+                        Text("·")
+                        Text("\(candidate.stopsBetween) 站")
+                            .monospacedDigit()
+                        if primary != nil {
+                            Text("·")
+                            Text("約 \(totalMins) 分到")
+                                .monospacedDigit()
+                        }
+                    }
+                    .font(.system(.caption, design: .rounded, weight: .medium))
+                    .foregroundStyle(tokens.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                }
+
+                Spacer(minLength: 8)
+
+                // Right: Primary Catchable ETA + Next 2 ETAs (Protected with layoutPriority(1))
+                VStack(alignment: .trailing, spacing: 4) {
+                    if let primary {
+                        let mins = primary.minutesFrom(now)
+                        HStack(alignment: .firstTextBaseline, spacing: 3) {
+                            if candidate.operatorKind == .joint {
+                                MiniOperatorTag(busOperator: primary.busOperator, tokens: tokens)
+                            }
+                            Text(mins == 0 ? "即將" : "\(mins)")
+                                .font(.system(size: isHero ? 32 : 24, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .foregroundStyle(etaHighlightColor(minutes: mins))
+                            if mins > 0 {
+                                Text("分")
+                                    .font(.system(size: isHero ? 14 : 12, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(tokens.textSecondary)
+                            }
+                        }
+
+                        if !secondary.isEmpty {
+                            HStack(spacing: 4) {
+                                ForEach(Array(secondary.enumerated()), id: \.offset) { idx, item in
+                                    if idx > 0 {
+                                        Text("/")
+                                            .foregroundStyle(tokens.textMuted)
+                                    }
+                                    if candidate.operatorKind == .joint {
+                                        Text(item.busOperator.shortBadge)
+                                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(item.busOperator == .kmb ? tokens.kmbText : tokens.ctbText)
+                                    }
+                                    Text("\(item.minutesFrom(now))分")
+                                        .monospacedDigit()
+                                        .foregroundStyle(tokens.textSecondary)
+                                }
+                            }
+                            .font(.system(.caption, design: .rounded, weight: .medium))
+                        }
+                    } else {
+                        Text("暫無班次")
+                            .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                            .foregroundStyle(tokens.textMuted)
+                    }
+                }
+                .layoutPriority(1)
+            }
+
+            if isHero {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tokens.textMuted)
+                    Text("下車：\(candidate.alightingStopName)（再步行 \(candidate.walkFromStopMinutes) 分）")
+                        .font(.system(.caption, design: .rounded, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, isHero ? 18 : 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous)
+                .fill(tokens.cardSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous)
+                .strokeBorder(isHero ? tokens.borderStrong : tokens.border, lineWidth: 1)
+        )
+        .shadow(
+            color: isHero ? tokens.shadowColor : tokens.shadowColor.opacity(0.45),
+            radius: isHero ? tokens.shadowRadius : 10,
+            x: 0,
+            y: isHero ? tokens.shadowY : 4
+        )
+    }
+
+    private func etaHighlightColor(minutes: Int) -> Color {
+        if minutes <= 2 {
+            return tokens.statusWarning
+        }
+        return tokens.isDark ? tokens.textPrimary : tokens.textPrimary
+    }
+}

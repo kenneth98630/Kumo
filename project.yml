@@ -1,0 +1,72 @@
+name: TransitApp
+options:
+  bundleIdPrefix: com.transitapp
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.4"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1" # iPhone only
+    GENERATE_INFOPLIST_FILE: NO
+
+targets:
+  TransitApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: TransitApp
+      - path: Shared
+    info:
+      path: TransitApp/Info.plist
+    entitlements:
+      path: TransitApp/TransitApp.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.transitapp.homeradar
+        INFOPLIST_FILE: TransitApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: TransitApp/TransitApp.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        OTHER_LDFLAGS: "-lsqlite3"
+    dependencies:
+      - target: TransitWidgetExtension
+        embed: true
+        codeSign: false
+
+  TransitWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: TransitWidgetExtension
+      - path: Shared
+    info:
+      path: TransitWidgetExtension/Info.plist
+    entitlements:
+      path: TransitWidgetExtension/TransitWidgetExtension.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.transitapp.homeradar.widget
+        INFOPLIST_FILE: TransitWidgetExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: TransitWidgetExtension/TransitWidgetExtension.entitlements
+        SKIP_INSTALL: YES
+        OTHER_LDFLAGS: "-lsqlite3"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+schemes:
+  TransitApp:
+    build:
+      targets:
+        TransitApp: all
+        TransitWidgetExtension: all
+    run:
+      config: Debug
+    archive:
+      config: Release

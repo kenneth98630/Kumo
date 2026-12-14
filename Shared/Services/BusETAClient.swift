@@ -1,0 +1,215 @@
+import Foundation
+
+final class BusETAClient {
+    static let shared = BusETAClient()
+
+    private let session: URLSession
+
+    private init() {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 6.0
+        config.timeoutIntervalForResource = 10.0
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.session = URLSession(configuration: config)
+    }
+
+    func fetchArrivals(for match: DirectRouteMatch) async -> [BusArrival] {
+        var results: [BusArrival] = []
+
+        async let kmbTask: [BusArrival] = {
+            if let stopID = match.kmbBoardingStopID {
+                return await self.fetchKMB(
+                    stopID: stopID,
+                    routeNo: match.route.routeNo,
+                    serviceType: match.route.serviceType,
+                    expectedBound: match.route.boundKMB
+                )
+            }
+            return []
+        }()
+
+        async let ctbTask: [BusArrival] = {
+            if let stopID = match.ctbBoardingStopID {
+                return await self.fetchCTB(
+                    stopID: stopID,
+                    routeNo: match.route.routeNo,
+                    expectedBound: match.route.boundCTB
+                )
+            }
+            return []
+        }()
+
+        let kmbArrivals = await kmbTask
+        let ctbArrivals = await ctbTask
+        results.append(contentsOf: kmbArrivals)
+        results.append(contentsOf: ctbArrivals)
+
+        return mergeAndDeduplicate(results)
+    }
+
+    private func fetchKMB(
+        stopID: String,
+        routeNo: String,
+        serviceType: String,
+        expectedBound: String?
+    ) async -> [BusArrival] {
+        let encodedRoute = routeNo.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? routeNo
+        guard let url = URL(string: "\(AppConstants.kmbETABaseURL)/\(stopID)/\(encodedRoute)/\(serviceType)") else {
+            return []
+        }
+
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(from: url)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let latency = Int(Date().timeIntervalSince(start) * 1000)
+
+            await DebugLogger.shared.recordAPICall(
+                APICallLogEntry(
+                    busOperator: "KMB",
+                    routeNo: routeNo,
+                    stopID: stopID,
+                    statusCode: code,
+                    latencyMs: latency,
+                    errorMessage: code == 200 ? nil : "HTTP \(code)"
+                )
+            )
+            guard code == 200 else { return [] }
+
+            let decoded = try JSONDecoder().decode(KMBETAResponse.self, from: data)
+            let now = Date()
+            return decoded.data.compactMap { item -> BusArrival? in
+                if let expectedBound, let dir = item.dir, dir != expectedBound {
+                    return nil
+                }
+                guard let etaString = item.eta, !etaString.isEmpty,
+                      let etaDate = Self.parseISO8601(etaString),
+                      etaDate.timeIntervalSince(now) > -60 else {
+                    return nil
+                }
+                return BusArrival(
+                    busOperator: .kmb,
+                    etaDate: etaDate,
+                    remark: item.rmk_tc ?? ""
+                )
+            }
+        } catch {
+            let latency = Int(Date().timeIntervalSince(start) * 1000)
+            await DebugLogger.shared.recordAPICall(
+                APICallLogEntry(
+                    busOperator: "KMB",
+                    routeNo: routeNo,
+                    stopID: stopID,
+                    statusCode: -1,
+                    latencyMs: latency,
+                    errorMessage: error.localizedDescription
+                )
+            )
+            return []
+        }
+    }
+
+    private func fetchCTB(
+        stopID: String,
+        routeNo: String,
+        expectedBound: String?
+    ) async -> [BusArrival] {
+        let encodedRoute = routeNo.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? routeNo
+        guard let url = URL(string: "\(AppConstants.ctbETABaseURL)/\(stopID)/\(encodedRoute)") else {
+            return []
+        }
+
+        let start = Date()
+        do {
+            let (data, response) = try await session.data(from: url)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let latency = Int(Date().timeIntervalSince(start) * 1000)
+
+            await DebugLogger.shared.recordAPICall(
+                APICallLogEntry(
+                    busOperator: "CTB",
+                    routeNo: routeNo,
+                    stopID: stopID,
+                    statusCode: code,
+                    latencyMs: latency,
+                    errorMessage: code == 200 ? nil : "HTTP \(code)"
+                )
+            )
+            guard code == 200 else { return [] }
+
+            let decoded = try JSONDecoder().decode(CTBETAResponse.self, from: data)
+            let now = Date()
+            return decoded.data.compactMap { item -> BusArrival? in
+                if let expectedBound, let dir = item.dir, dir != expectedBound {
+                    return nil
+                }
+                guard let etaString = item.eta, !etaString.isEmpty,
+                      let etaDate = Self.parseISO8601(etaString),
+                      etaDate.timeIntervalSince(now) > -60 else {
+                    return nil
+                }
+                return BusArrival(
+                    busOperator: .ctb,
+                    etaDate: etaDate,
+                    remark: item.rmk_tc ?? ""
+                )
+            }
+        } catch {
+            let latency = Int(Date().timeIntervalSince(start) * 1000)
+            await DebugLogger.shared.recordAPICall(
+                APICallLogEntry(
+                    busOperator: "CTB",
+                    routeNo: routeNo,
+                    stopID: stopID,
+                    statusCode: -1,
+                    latencyMs: latency,
+                    errorMessage: error.localizedDescription
+                )
+            )
+            return []
+        }
+    }
+
+    private func mergeAndDeduplicate(_ arrivals: [BusArrival]) -> [BusArrival] {
+        let sorted = arrivals.sorted { $0.etaDate < $1.etaDate }
+        var deduped: [BusArrival] = []
+        for item in sorted {
+            if let last = deduped.last,
+               last.busOperator == item.busOperator,
+               abs(last.etaDate.timeIntervalSince(item.etaDate)) < 35 {
+                continue
+            }
+            deduped.append(item)
+        }
+        return Array(deduped.prefix(6))
+    }
+
+    private static func parseISO8601(_ str: String) -> Date? {
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: str) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: str)
+    }
+}
+
+private struct KMBETAResponse: Decodable {
+    let data: [KMBETAItem]
+}
+
+private struct KMBETAItem: Decodable {
+    let dir: String?
+    let eta: String?
+    let rmk_tc: String?
+}
+
+private struct CTBETAResponse: Decodable {
+    let data: [CTBETAItem]
+}
+
+private struct CTBETAItem: Decodable {
+    let dir: String?
+    let eta: String?
+    let rmk_tc: String?
+}
