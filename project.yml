@@ -22,11 +22,10 @@ targets:
     platform: iOS
     sources:
       - path: TransitApp
+        excludes:
+          - Info.plist
+          - TransitApp.entitlements
       - path: Shared
-    info:
-      path: TransitApp/Info.plist
-    entitlements:
-      path: TransitApp/TransitApp.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.transitapp.homeradar
@@ -45,11 +44,10 @@ targets:
     platform: iOS
     sources:
       - path: TransitWidgetExtension
+        excludes:
+          - Info.plist
+          - TransitWidgetExtension.entitlements
       - path: Shared
-    info:
-      path: TransitWidgetExtension/Info.plist
-    entitlements:
-      path: TransitWidgetExtension/TransitWidgetExtension.entitlements
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.transitapp.homeradar.widget

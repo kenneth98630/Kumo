@@ -44,12 +44,21 @@ jobs:
           mkdir -p build/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/TransitApp.app build/Payload/
 
-          # Verify Widget Extension .appex is embedded inside PlugIns/
+          # Verify Widget Extension .appex is embedded inside PlugIns/ and has NSExtension
           if [ ! -d "build/Payload/TransitApp.app/PlugIns/TransitWidgetExtension.appex" ]; then
             echo "ERROR: TransitWidgetExtension.appex is missing from Payload/TransitApp.app/PlugIns/!"
             ls -la build/Payload/TransitApp.app/ || true
             exit 1
           fi
+          plutil -p build/Payload/TransitApp.app/PlugIns/TransitWidgetExtension.appex/Info.plist | grep -q "com.apple.widgetkit-extension" || {
+            echo "ERROR: NSExtensionPointIdentifier missing in Widget Info.plist!"
+            plutil -p build/Payload/TransitApp.app/PlugIns/TransitWidgetExtension.appex/Info.plist
+            exit 1
+          }
+          plutil -p build/Payload/TransitApp.app/Info.plist | grep -q "NSLocationWhenInUseUsageDescription" || {
+            echo "ERROR: NSLocationWhenInUseUsageDescription missing in App Info.plist!"
+            exit 1
+          }
 
           cd build
           zip -r TransitApp-unsigned.ipa Payload
