@@ -140,8 +140,9 @@ class BusIndexStore(
         val version = "v" + SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date())
 
         try {
-            db.execSQL("PRAGMA synchronous = OFF;")
-            db.execSQL("PRAGMA journal_mode = MEMORY;")
+            // PRAGMA journal_mode returns a result row on Android SQLite; must use rawQuery, not execSQL!
+            db.rawQuery("PRAGMA synchronous = OFF;", null).use { it.moveToFirst() }
+            db.rawQuery("PRAGMA journal_mode = MEMORY;", null).use { it.moveToFirst() }
             db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);")
             db.execSQL(
                 """
