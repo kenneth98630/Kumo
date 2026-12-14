@@ -44,10 +44,20 @@ struct GeoPoint: Codable, Equatable, Hashable {
 struct SavedDestination: Codable, Identifiable, Equatable {
     var id: UUID
     var name: String
-    var icon: String // SF Symbol name e.g. "house.fill", "building.2.fill"
+    var icon: String // SF Symbol name e.g. "house.fill", "graduationcap.fill", "briefcase.fill"
     var coordinate: GeoPoint
     var addressNote: String
     var isHome: Bool
+
+    var lockScreenEmoji: String {
+        switch icon {
+        case "house.fill": return "🏠"
+        case "graduationcap.fill": return "🎓"
+        case "briefcase.fill", "building.2.fill": return "💼"
+        case "star.fill": return "⭐"
+        default: return "📍"
+        }
+    }
 
     init(
         id: UUID = UUID(),
@@ -63,6 +73,75 @@ struct SavedDestination: Codable, Identifiable, Equatable {
         self.coordinate = coordinate
         self.addressNote = addressNote
         self.isHome = isHome
+    }
+}
+
+struct PinnedRoute: Codable, Identifiable, Equatable {
+    var id: UUID
+    var destinationID: UUID? // nil = applies to all destinations
+    var routeKey: String
+    var routeNo: String
+    var operators: [BusOperator]
+    var boundKMB: String?
+    var boundCTB: String?
+    var serviceType: String
+    var boardingStopID: String
+    var kmbBoardingStopID: String?
+    var ctbBoardingStopID: String?
+    var boardingStopName: String
+    var boardingLat: Double
+    var boardingLng: Double
+    var alightingStopName: String?
+    var alwaysPin: Bool
+
+    var operatorKind: RouteOperatorKind {
+        if operators.contains(.kmb) && operators.contains(.ctb) {
+            return .joint
+        } else if operators.contains(.ctb) {
+            return .ctb
+        } else {
+            return .kmb
+        }
+    }
+
+    var boardingPoint: GeoPoint {
+        GeoPoint(latitude: boardingLat, longitude: boardingLng)
+    }
+
+    init(
+        id: UUID = UUID(),
+        destinationID: UUID? = nil,
+        routeKey: String,
+        routeNo: String,
+        operators: [BusOperator],
+        boundKMB: String? = nil,
+        boundCTB: String? = nil,
+        serviceType: String = "1",
+        boardingStopID: String,
+        kmbBoardingStopID: String? = nil,
+        ctbBoardingStopID: String? = nil,
+        boardingStopName: String,
+        boardingLat: Double,
+        boardingLng: Double,
+        alightingStopName: String? = nil,
+        alwaysPin: Bool = false
+    ) {
+        self.id = id
+        self.destinationID = destinationID
+        self.routeKey = routeKey
+        self.routeNo = routeNo
+        self.operators = operators
+        self.boundKMB = boundKMB
+        self.boundCTB = boundCTB
+        self.serviceType = serviceType
+        self.boardingStopID = boardingStopID
+        self.kmbBoardingStopID = kmbBoardingStopID
+        self.ctbBoardingStopID = ctbBoardingStopID
+        self.boardingStopName = boardingStopName
+        self.boardingLat = boardingLat
+        self.boardingLng = boardingLng
+        self.alightingStopName = alightingStopName
+        self.alwaysPin = alwaysPin
     }
 }
 
@@ -166,6 +245,13 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
     let estimatedRideMinutes: Double
     let arrivals: [BusArrival]
     let transfer: TransferLegInfo?
+    let isPinned: Bool
+
+    /// True when a pinned route is shown from far away (> 1 km, e.g. `alwaysPin == true`).
+    /// Prevents marking all ETAs as "missed" and displays distance in km instead of walk minutes.
+    var isFarPinned: Bool {
+        isPinned && walkToStopMeters > 1000.0
+    }
 
     init(
         routeKey: String,
@@ -181,7 +267,8 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         stopsBetween: Int,
         estimatedRideMinutes: Double,
         arrivals: [BusArrival],
-        transfer: TransferLegInfo? = nil
+        transfer: TransferLegInfo? = nil,
+        isPinned: Bool = false
     ) {
         self.routeKey = routeKey
         self.routeNo = routeNo
@@ -197,6 +284,33 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         self.estimatedRideMinutes = estimatedRideMinutes
         self.arrivals = arrivals
         self.transfer = transfer
+        self.isPinned = isPinned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case routeKey, routeNo, operatorKind, destinationName
+        case boardingStopID, boardingStopName, alightingStopID, alightingStopName
+        case walkToStopMeters, walkFromStopMeters, stopsBetween
+        case estimatedRideMinutes, arrivals, transfer, isPinned
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        routeKey = try c.decode(String.self, forKey: .routeKey)
+        routeNo = try c.decode(String.self, forKey: .routeNo)
+        operatorKind = try c.decode(RouteOperatorKind.self, forKey: .operatorKind)
+        destinationName = try c.decode(String.self, forKey: .destinationName)
+        boardingStopID = try c.decode(String.self, forKey: .boardingStopID)
+        boardingStopName = try c.decode(String.self, forKey: .boardingStopName)
+        alightingStopID = try c.decode(String.self, forKey: .alightingStopID)
+        alightingStopName = try c.decode(String.self, forKey: .alightingStopName)
+        walkToStopMeters = try c.decode(Double.self, forKey: .walkToStopMeters)
+        walkFromStopMeters = try c.decode(Double.self, forKey: .walkFromStopMeters)
+        stopsBetween = try c.decode(Int.self, forKey: .stopsBetween)
+        estimatedRideMinutes = try c.decode(Double.self, forKey: .estimatedRideMinutes)
+        arrivals = try c.decode([BusArrival].self, forKey: .arrivals)
+        transfer = try c.decodeIfPresent(TransferLegInfo.self, forKey: .transfer)
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 
     var walkToStopMinutes: Int {
@@ -209,8 +323,12 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         return max(1, Int(ceil(adjusted / AppConstants.walkingSpeedMetersPerMinute)))
     }
 
-    /// Returns arrivals split into missed (ETA < walk time) and catchable (ETA >= walk time)
+    /// Returns arrivals split into missed (ETA < walk time) and catchable (ETA >= walk time).
+    /// When `isFarPinned` is true (> 1 km away), all arrivals remain catchable so ETAs aren't crossed out.
     func splitArrivals(at now: Date) -> (missed: [BusArrival], catchable: [BusArrival]) {
+        if isFarPinned {
+            return ([], arrivals)
+        }
         let walkMin = walkToStopMinutes
         var missed: [BusArrival] = []
         var catchable: [BusArrival] = []
@@ -250,6 +368,47 @@ struct RadarSnapshot: Codable, Equatable {
     let candidates: [RadarCandidate]
     let statusMessage: String?
     let indexVersion: String?
+    let distantPinnedCount: Int
+
+    init(
+        updatedAt: Date,
+        userLocation: GeoPoint?,
+        usedCachedLocation: Bool,
+        destination: SavedDestination?,
+        isAutoSelectedDestination: Bool,
+        candidates: [RadarCandidate],
+        statusMessage: String?,
+        indexVersion: String?,
+        distantPinnedCount: Int = 0
+    ) {
+        self.updatedAt = updatedAt
+        self.userLocation = userLocation
+        self.usedCachedLocation = usedCachedLocation
+        self.destination = destination
+        self.isAutoSelectedDestination = isAutoSelectedDestination
+        self.candidates = candidates
+        self.statusMessage = statusMessage
+        self.indexVersion = indexVersion
+        self.distantPinnedCount = distantPinnedCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case updatedAt, userLocation, usedCachedLocation, destination
+        case isAutoSelectedDestination, candidates, statusMessage, indexVersion, distantPinnedCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        userLocation = try c.decodeIfPresent(GeoPoint.self, forKey: .userLocation)
+        usedCachedLocation = try c.decode(Bool.self, forKey: .usedCachedLocation)
+        destination = try c.decodeIfPresent(SavedDestination.self, forKey: .destination)
+        isAutoSelectedDestination = try c.decode(Bool.self, forKey: .isAutoSelectedDestination)
+        candidates = try c.decode([RadarCandidate].self, forKey: .candidates)
+        statusMessage = try c.decodeIfPresent(String.self, forKey: .statusMessage)
+        indexVersion = try c.decodeIfPresent(String.self, forKey: .indexVersion)
+        distantPinnedCount = try c.decodeIfPresent(Int.self, forKey: .distantPinnedCount) ?? 0
+    }
 
     var distanceToDestinationKm: Double? {
         guard let userLocation, let destination else { return nil }

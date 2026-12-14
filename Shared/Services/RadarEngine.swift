@@ -22,35 +22,12 @@ final class RadarEngine {
         let prefs = store.loadPreferences()
         let resolvedDest = store.resolveActiveDestination(at: now)
         let indexMeta = indexStore.readMetadata()
+        let allPinned = store.loadPinnedRoutes()
 
-        guard let destination = resolvedDest.destination else {
-            let snap = RadarSnapshot(
-                updatedAt: now,
-                userLocation: overrideLocation ?? store.loadLastLocation(),
-                usedCachedLocation: false,
-                destination: nil,
-                isAutoSelectedDestination: false,
-                candidates: [],
-                statusMessage: "請先在地圖標記你的家",
-                indexVersion: indexMeta?.version
-            )
-            store.saveSnapshot(snap, source: source)
-            return snap
-        }
-
-        guard indexStore.hasLocalIndex else {
-            let snap = RadarSnapshot(
-                updatedAt: now,
-                userLocation: overrideLocation ?? store.loadLastLocation(),
-                usedCachedLocation: false,
-                destination: destination,
-                isAutoSelectedDestination: resolvedDest.isAuto,
-                candidates: [],
-                statusMessage: "尚未下載香港巴士離線索引",
-                indexVersion: nil
-            )
-            store.saveSnapshot(snap, source: source)
-            return snap
+        // Filter pinned routes relevant to current destination (or global `destinationID == nil`)
+        let relevantPinned: [PinnedRoute] = allPinned.filter { pinned in
+            guard let destID = pinned.destinationID else { return true }
+            return destID == resolvedDest.destination?.id
         }
 
         let currentPoint: GeoPoint?
@@ -66,7 +43,97 @@ final class RadarEngine {
             usedCached = locResult.usedCachedFallback
         }
 
+        // Partition pinned routes into active (<= 2000m or alwaysPin) vs distant
+        var activePinned: [PinnedRoute] = []
+        var distantPinnedCount = 0
+        for pinned in relevantPinned {
+            if pinned.alwaysPin {
+                activePinned.append(pinned)
+            } else if let userPoint = currentPoint,
+                      userPoint.distanceMeters(to: pinned.boardingPoint) <= 2000.0 {
+                activePinned.append(pinned)
+            } else {
+                distantPinnedCount += 1
+            }
+        }
+
+        guard let destination = resolvedDest.destination else {
+            // Even without a destination, still render any global `alwaysPin` routes if configured
+            if !activePinned.isEmpty {
+                let pinnedCandidates = await fetchPinnedCandidates(
+                    activePinned,
+                    userPoint: currentPoint,
+                    destination: nil,
+                    now: now
+                )
+                let snap = RadarSnapshot(
+                    updatedAt: now,
+                    userLocation: currentPoint,
+                    usedCachedLocation: usedCached,
+                    destination: nil,
+                    isAutoSelectedDestination: false,
+                    candidates: pinnedCandidates,
+                    statusMessage: nil,
+                    indexVersion: indexMeta?.version,
+                    distantPinnedCount: distantPinnedCount
+                )
+                store.saveSnapshot(snap, source: source)
+                return snap
+            }
+            let snap = RadarSnapshot(
+                updatedAt: now,
+                userLocation: currentPoint,
+                usedCachedLocation: false,
+                destination: nil,
+                isAutoSelectedDestination: false,
+                candidates: [],
+                statusMessage: "請先在地圖標記你的目的地",
+                indexVersion: indexMeta?.version,
+                distantPinnedCount: distantPinnedCount
+            )
+            store.saveSnapshot(snap, source: source)
+            return snap
+        }
+
+        guard indexStore.hasLocalIndex else {
+            let snap = RadarSnapshot(
+                updatedAt: now,
+                userLocation: currentPoint,
+                usedCachedLocation: false,
+                destination: destination,
+                isAutoSelectedDestination: resolvedDest.isAuto,
+                candidates: [],
+                statusMessage: "尚未下載香港巴士離線索引",
+                indexVersion: nil,
+                distantPinnedCount: distantPinnedCount
+            )
+            store.saveSnapshot(snap, source: source)
+            return snap
+        }
+
+        // If location unavailable, still allow `alwaysPin` routes to load live ETAs!
         guard let userPoint = currentPoint else {
+            if !activePinned.isEmpty {
+                let pinnedCandidates = await fetchPinnedCandidates(
+                    activePinned,
+                    userPoint: nil,
+                    destination: destination,
+                    now: now
+                )
+                let snap = RadarSnapshot(
+                    updatedAt: now,
+                    userLocation: nil,
+                    usedCachedLocation: false,
+                    destination: destination,
+                    isAutoSelectedDestination: resolvedDest.isAuto,
+                    candidates: pinnedCandidates,
+                    statusMessage: "定位暫時不可用 · 已顯示常用置頂路線",
+                    indexVersion: indexMeta?.version,
+                    distantPinnedCount: distantPinnedCount
+                )
+                store.saveSnapshot(snap, source: source)
+                return snap
+            }
             let snap = RadarSnapshot(
                 updatedAt: now,
                 userLocation: nil,
@@ -75,14 +142,57 @@ final class RadarEngine {
                 isAutoSelectedDestination: resolvedDest.isAuto,
                 candidates: [],
                 statusMessage: "無法取得定位，請檢查定位權限",
-                indexVersion: indexMeta?.version
+                indexVersion: indexMeta?.version,
+                distantPinnedCount: distantPinnedCount
             )
             store.saveSnapshot(snap, source: source)
             return snap
         }
 
-        // Check if already at destination (< 250m)
-        if userPoint.distanceMeters(to: destination.coordinate) < 250 {
+        let alreadyAtDestination = userPoint.distanceMeters(to: destination.coordinate) < 250.0
+        let blockedSet = Set(prefs.blockedRoutes.map { $0.trimmingCharacters(in: .whitespaces).uppercased() })
+
+        var directMatches: [DirectRouteMatch] = []
+        var transferMatches: [TransferRouteMatch] = []
+
+        if !alreadyAtDestination {
+            do {
+                directMatches = try indexStore.findDirectRoutes(
+                    from: userPoint,
+                    to: destination.coordinate,
+                    radiusMeters: prefs.walkRadiusMeters,
+                    blockedRoutes: blockedSet
+                )
+                // Automatically compute 1-transfer fallback when direct options are scarce (< 3)
+                if directMatches.count < 3 {
+                    transferMatches = try indexStore.findOneTransferRoutes(
+                        from: userPoint,
+                        to: destination.coordinate,
+                        radiusMeters: prefs.walkRadiusMeters,
+                        blockedRoutes: blockedSet,
+                        maxResults: 6
+                    )
+                }
+            } catch {
+                if activePinned.isEmpty {
+                    let snap = RadarSnapshot(
+                        updatedAt: now,
+                        userLocation: userPoint,
+                        usedCachedLocation: usedCached,
+                        destination: destination,
+                        isAutoSelectedDestination: resolvedDest.isAuto,
+                        candidates: [],
+                        statusMessage: "索引讀取失敗：\(error.localizedDescription)",
+                        indexVersion: indexMeta?.version,
+                        distantPinnedCount: distantPinnedCount
+                    )
+                    store.saveSnapshot(snap, source: source)
+                    return snap
+                }
+            }
+        }
+
+        if alreadyAtDestination && activePinned.isEmpty {
             let snap = RadarSnapshot(
                 updatedAt: now,
                 userLocation: userPoint,
@@ -91,50 +201,14 @@ final class RadarEngine {
                 isAutoSelectedDestination: resolvedDest.isAuto,
                 candidates: [],
                 statusMessage: "你已經在「\(destination.name)」附近啦",
-                indexVersion: indexMeta?.version
+                indexVersion: indexMeta?.version,
+                distantPinnedCount: distantPinnedCount
             )
             store.saveSnapshot(snap, source: source)
             return snap
         }
 
-        let blockedSet = Set(prefs.blockedRoutes.map { $0.trimmingCharacters(in: .whitespaces).uppercased() })
-        let directMatches: [DirectRouteMatch]
-        let transferMatches: [TransferRouteMatch]
-        do {
-            directMatches = try indexStore.findDirectRoutes(
-                from: userPoint,
-                to: destination.coordinate,
-                radiusMeters: prefs.walkRadiusMeters,
-                blockedRoutes: blockedSet
-            )
-            // Automatically compute 1-transfer fallback when direct options are scarce (< 3)
-            if directMatches.count < 3 {
-                transferMatches = try indexStore.findOneTransferRoutes(
-                    from: userPoint,
-                    to: destination.coordinate,
-                    radiusMeters: prefs.walkRadiusMeters,
-                    blockedRoutes: blockedSet,
-                    maxResults: 6
-                )
-            } else {
-                transferMatches = []
-            }
-        } catch {
-            let snap = RadarSnapshot(
-                updatedAt: now,
-                userLocation: userPoint,
-                usedCachedLocation: usedCached,
-                destination: destination,
-                isAutoSelectedDestination: resolvedDest.isAuto,
-                candidates: [],
-                statusMessage: "索引讀取失敗：\(error.localizedDescription)",
-                indexVersion: indexMeta?.version
-            )
-            store.saveSnapshot(snap, source: source)
-            return snap
-        }
-
-        guard !directMatches.isEmpty || !transferMatches.isEmpty else {
+        if directMatches.isEmpty && transferMatches.isEmpty && activePinned.isEmpty {
             let snap = RadarSnapshot(
                 updatedAt: now,
                 userLocation: userPoint,
@@ -143,14 +217,23 @@ final class RadarEngine {
                 isAutoSelectedDestination: resolvedDest.isAuto,
                 candidates: [],
                 statusMessage: "附近 \(Int(prefs.walkRadiusMeters))m 暫無直達或 1 次轉乘巴士前往「\(destination.name)」",
-                indexVersion: indexMeta?.version
+                indexVersion: indexMeta?.version,
+                distantPinnedCount: distantPinnedCount
             )
             store.saveSnapshot(snap, source: source)
             return snap
         }
 
-        // Limit concurrent ETA calls to top geographically best routes to stay fast & polite
-        let shortlistedDirect = directMatches
+        // Deduplicate directMatches against activePinned (same routeNo & same or <= 120m boarding stop)
+        let dedupedDirectMatches = directMatches.filter { match in
+            !activePinned.contains { pinned in
+                pinned.routeNo.uppercased() == match.route.routeNo.uppercased() &&
+                (pinned.boardingStopID == match.boardingStop.id ||
+                 pinned.boardingPoint.distanceMeters(to: match.boardingStop.point) <= 120.0)
+            }
+        }
+
+        let shortlistedDirect = dedupedDirectMatches
             .sorted {
                 let d1 = userPoint.distanceMeters(to: $0.boardingStop.point) + Double($0.stopsBetween) * 180.0
                 let d2 = userPoint.distanceMeters(to: $1.boardingStop.point) + Double($1.stopsBetween) * 180.0
@@ -158,7 +241,15 @@ final class RadarEngine {
             }
             .prefix(10)
 
-        let candidates: [RadarCandidate] = await withTaskGroup(of: RadarCandidate?.self) { group in
+        // Fetch Pinned + Direct + 1-Transfer ETAs concurrently
+        async let pinnedTask = fetchPinnedCandidates(
+            activePinned,
+            userPoint: userPoint,
+            destination: destination,
+            now: now
+        )
+
+        async let radarTask: [RadarCandidate] = withTaskGroup(of: RadarCandidate?.self) { group in
             for match in shortlistedDirect {
                 group.addTask {
                     let arrivals = await self.etaClient.fetchArrivals(for: match)
@@ -180,7 +271,8 @@ final class RadarEngine {
                         stopsBetween: match.stopsBetween,
                         estimatedRideMinutes: rideMins,
                         arrivals: arrivals,
-                        transfer: nil
+                        transfer: nil,
+                        isPinned: false
                     )
                 }
             }
@@ -199,7 +291,7 @@ final class RadarEngine {
                         totalStops: tMatch.secondTotalRouteStops
                     )
                     let transferWalkMin = max(0.0, (tMatch.transferWalkMeters * AppConstants.detourMultiplier) / AppConstants.walkingSpeedMetersPerMinute)
-                    let transferWaitBuffer = 6.0 // average transfer wait buffer
+                    let transferWaitBuffer = 6.0
                     let totalRide = ride1 + transferWalkMin + transferWaitBuffer + ride2
 
                     let transferInfo = TransferLegInfo(
@@ -224,7 +316,8 @@ final class RadarEngine {
                         stopsBetween: tMatch.firstLeg.stopsBetween + tMatch.secondStopsBetween,
                         estimatedRideMinutes: totalRide,
                         arrivals: arrivals,
-                        transfer: transferInfo
+                        transfer: transferInfo,
+                        isPinned: false
                     )
                 }
             }
@@ -236,18 +329,21 @@ final class RadarEngine {
             return collected
         }
 
-        // Filter out routes with zero active ETAs (service ended) unless all have none
-        let activeCandidates = candidates.filter { !$0.arrivals.isEmpty }
-        let finalPool = activeCandidates.isEmpty ? candidates : activeCandidates
+        let pinnedCandidates = await pinnedTask
+        let radarCandidates = await radarTask
 
-        let sortedCandidates: [RadarCandidate]
+        // Filter radar candidates without active ETAs unless all are empty
+        let activeRadar = radarCandidates.filter { !$0.arrivals.isEmpty }
+        let radarPool = activeRadar.isEmpty ? radarCandidates : activeRadar
+
+        let sortedRadar: [RadarCandidate]
         switch prefs.sortStrategy {
         case .fastestHome:
-            sortedCandidates = finalPool.sorted {
+            sortedRadar = radarPool.sorted {
                 $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now)
             }
         case .soonestBus:
-            sortedCandidates = finalPool.sorted { lhs, rhs in
+            sortedRadar = radarPool.sorted { lhs, rhs in
                 let lMin = lhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
                 let rMin = rhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
                 if lMin != rMin { return lMin < rMin }
@@ -255,8 +351,12 @@ final class RadarEngine {
             }
         }
 
+        // Pinned routes ALWAYS go first, followed by radar recommendations
+        let combined = pinnedCandidates + sortedRadar
+
+        let hasAnyActiveETA = combined.contains { !$0.arrivals.isEmpty }
         let statusMsg: String?
-        if activeCandidates.isEmpty {
+        if !hasAnyActiveETA && !combined.isEmpty {
             statusMsg = "附近暫無直達尾班車或服務時間已過"
         } else if usedCached {
             statusMsg = "使用上次位置 · 點右上刷新"
@@ -270,12 +370,66 @@ final class RadarEngine {
             usedCachedLocation: usedCached,
             destination: destination,
             isAutoSelectedDestination: resolvedDest.isAuto,
-            candidates: sortedCandidates,
+            candidates: combined,
             statusMessage: statusMsg,
-            indexVersion: indexMeta?.version
+            indexVersion: indexMeta?.version,
+            distantPinnedCount: distantPinnedCount
         )
         store.saveSnapshot(snapshot, source: source)
         return snapshot
+    }
+
+    private func fetchPinnedCandidates(
+        _ pinnedRoutes: [PinnedRoute],
+        userPoint: GeoPoint?,
+        destination: SavedDestination?,
+        now: Date
+    ) async -> [RadarCandidate] {
+        guard !pinnedRoutes.isEmpty else { return [] }
+
+        let collected: [RadarCandidate] = await withTaskGroup(of: RadarCandidate.self) { group in
+            for pinned in pinnedRoutes {
+                group.addTask {
+                    let arrivals = await self.etaClient.fetchArrivals(for: pinned)
+                    let walkTo = userPoint?.distanceMeters(to: pinned.boardingPoint) ?? 1500.0
+                    let distToDest = destination.map { pinned.boardingPoint.distanceMeters(to: $0.coordinate) } ?? 5000.0
+                    let estRide = max(8.0, (distToDest * 1.25) / 360.0)
+
+                    return RadarCandidate(
+                        routeKey: pinned.routeKey,
+                        routeNo: pinned.routeNo,
+                        operatorKind: pinned.operatorKind,
+                        destinationName: pinned.alightingStopName ?? destination?.name ?? "",
+                        boardingStopID: pinned.boardingStopID,
+                        boardingStopName: pinned.boardingStopName,
+                        alightingStopID: "",
+                        alightingStopName: pinned.alightingStopName ?? destination?.name ?? "",
+                        walkToStopMeters: walkTo,
+                        walkFromStopMeters: 0,
+                        stopsBetween: 0,
+                        estimatedRideMinutes: estRide,
+                        arrivals: arrivals,
+                        transfer: nil,
+                        isPinned: true
+                    )
+                }
+            }
+            var list: [RadarCandidate] = []
+            for await item in group {
+                list.append(item)
+            }
+            return list
+        }
+
+        // Sort pinned routes: nearby first, then soonest catchable ETA
+        return collected.sorted { lhs, rhs in
+            if abs(lhs.walkToStopMeters - rhs.walkToStopMeters) > 250 {
+                return lhs.walkToStopMeters < rhs.walkToStopMeters
+            }
+            let lMin = lhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+            let rMin = rhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+            return lMin < rMin
+        }
     }
 
     private func estimateRideMinutes(match: DirectRouteMatch) -> Double {

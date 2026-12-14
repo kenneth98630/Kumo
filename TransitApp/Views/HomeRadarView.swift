@@ -7,6 +7,7 @@ struct HomeRadarView: View {
 
     @State private var showSettings = false
     @State private var showDestinationPicker = false
+    @State private var showPinnedRoutes = false
     @State private var editingDestination: SavedDestination? = nil
 
     private var tokens: ThemeTokens {
@@ -61,7 +62,21 @@ struct HomeRadarView: View {
                         editingDestination = dest
                         showDestinationPicker = true
                     }
+                },
+                onManagePinnedRoutes: {
+                    showSettings = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        showPinnedRoutes = true
+                    }
                 }
+            )
+            .presentationDetents([.large])
+            .presentationCornerRadius(ThemeTokens.sheetRadius)
+        }
+        .sheet(isPresented: $showPinnedRoutes) {
+            PinnedRouteSheet(
+                viewModel: viewModel,
+                tokens: tokens
             )
             .presentationDetents([.large])
             .presentationCornerRadius(ThemeTokens.sheetRadius)
@@ -103,21 +118,33 @@ struct HomeRadarView: View {
         } else if let snapshot = viewModel.snapshot, !snapshot.candidates.isEmpty {
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    if let banner = snapshot.statusMessage {
-                        Text(banner)
-                            .font(.system(.caption, design: .rounded, weight: .medium))
+                    // Subtle quick-action bar for Pinned Routes
+                    HStack {
+                        if let banner = snapshot.statusMessage {
+                            Text(banner)
+                                .font(.system(.caption, design: .rounded, weight: .medium))
+                                .foregroundStyle(tokens.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            showPinnedRoutes = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: viewModel.pinnedRoutes.isEmpty ? "plus" : "star.fill")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text(viewModel.pinnedRoutes.isEmpty ? "常用線" : "常用線 (\(viewModel.pinnedRoutes.count))")
+                                    .font(.system(.caption, design: .rounded, weight: .semibold))
+                                    .monospacedDigit()
+                            }
                             .foregroundStyle(tokens.textSecondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous)
-                                    .fill(tokens.recessedSurface)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous)
-                                    .strokeBorder(tokens.border, lineWidth: 1)
-                            )
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(tokens.cardSurface))
+                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     ForEach(Array(snapshot.candidates.enumerated()), id: \.element.id) { index, candidate in
@@ -128,6 +155,26 @@ struct HomeRadarView: View {
                             isHero: index == 0
                         )
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+
+                    if snapshot.distantPinnedCount > 0 {
+                        Button {
+                            showPinnedRoutes = true
+                        } label: {
+                            Text("另有 \(snapshot.distantPinnedCount) 條常用線距目前位置超過 2km（點此管理或開啟始終置頂）")
+                                .font(.system(.caption2, design: .rounded, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(tokens.textMuted)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous)
+                                        .fill(tokens.recessedSurface)
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     footerStatusLine(snapshot: snapshot)
@@ -145,14 +192,32 @@ struct HomeRadarView: View {
                 await viewModel.refreshRadar(triggerHaptic: true)
             }
         } else {
-            emptyStateView(
-                message: viewModel.isRefreshing
-                    ? "正在定位並搜尋最快回家的巴士…"
-                    : (viewModel.snapshot?.statusMessage ?? "暫無候選直達路線，點下方重新搜尋"),
-                buttonTitle: viewModel.isRefreshing ? "搜尋中…" : "重新偵測",
-                isBusy: viewModel.isRefreshing
-            ) {
-                Task { await viewModel.refreshRadar(triggerHaptic: true) }
+            VStack(spacing: 0) {
+                emptyStateView(
+                    message: viewModel.isRefreshing
+                        ? "正在定位並搜尋最快的巴士…"
+                        : (viewModel.snapshot?.statusMessage ?? "暫無候選路線，點下方重新搜尋或手動加入常用線"),
+                    buttonTitle: viewModel.isRefreshing ? "搜尋中…" : "重新偵測",
+                    isBusy: viewModel.isRefreshing
+                ) {
+                    Task { await viewModel.refreshRadar(triggerHaptic: true) }
+                }
+
+                if viewModel.hasIndex {
+                    Button {
+                        showPinnedRoutes = true
+                    } label: {
+                        Label("＋ 手動添加常用巴士路線", systemImage: "star")
+                            .font(.system(.caption, design: .rounded, weight: .semibold))
+                            .foregroundStyle(tokens.textSecondary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(tokens.cardSurface))
+                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 32)
+                }
             }
         }
     }

@@ -22,6 +22,14 @@ struct TransferRouteMatch {
     let secondTotalRouteStops: Int
 }
 
+struct RouteStopOption: Identifiable, Hashable {
+    var id: String { "\(seq)-\(stop.id)" }
+    let seq: Int
+    let stop: BusStopRecord
+    let kmbStopID: String?
+    let ctbStopID: String?
+}
+
 struct IndexMetadata {
     let version: String
     let stopCount: Int
@@ -299,6 +307,134 @@ final class BusIndexStore {
         return IndexMetadata(version: version, stopCount: stopCount, routeCount: routeCount, updatedAt: now)
     }
     #endif
+
+    // MARK: - Pure Local SQLite Search for Pinned Routes
+    func searchRoutes(query: String, limit: Int = 40) -> [BusRouteRecord] {
+        guard hasLocalIndex else { return [] }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            return []
+        }
+        defer { sqlite3_close(db) }
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let sql: String
+        if trimmed.isEmpty {
+            sql = """
+            SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins
+            FROM routes
+            WHERE service_type = '1'
+            ORDER BY LENGTH(route_no), route_no
+            LIMIT ?;
+            """
+        } else {
+            sql = """
+            SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins
+            FROM routes
+            WHERE UPPER(route_no) LIKE ? OR orig_zh LIKE ? OR dest_zh LIKE ?
+            ORDER BY
+                CASE WHEN UPPER(route_no) = ? THEN 0
+                     WHEN UPPER(route_no) LIKE ? THEN 1
+                     ELSE 2 END,
+                LENGTH(route_no), route_no, service_type
+            LIMIT ?;
+            """
+        }
+
+        var stmt: OpaquePointer?
+        var results: [BusRouteRecord] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            if trimmed.isEmpty {
+                sqlite3_bind_int(stmt, 1, Int32(limit))
+            } else {
+                let contains = "%\(trimmed)%"
+                let prefix = "\(trimmed)%"
+                sqlite3_bind_text(stmt, 1, contains, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, contains, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, contains, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, trimmed, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 5, prefix, -1, sqliteTransient)
+                sqlite3_bind_int(stmt, 6, Int32(limit))
+            }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                results.append(parseRoute(stmt: stmt))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    func stopsForRoute(_ route: BusRouteRecord) -> [RouteStopOption] {
+        guard hasLocalIndex else { return [] }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            return []
+        }
+        defer { sqlite3_close(db) }
+
+        func loadStops(for co: BusOperator) -> [(seq: Int, stop: BusStopRecord)] {
+            let sql = """
+            SELECT rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+            FROM route_stops rs
+            JOIN stops s ON s.id = rs.stop_id
+            WHERE rs.route_key = ? AND rs.co = ?
+            ORDER BY rs.seq ASC;
+            """
+            var stmt: OpaquePointer?
+            var list: [(Int, BusStopRecord)] = []
+            if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, route.routeKey, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, co.rawValue, -1, sqliteTransient)
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let seq = Int(sqlite3_column_int(stmt, 0))
+                    let stop = BusStopRecord(
+                        id: columnString(stmt, 1),
+                        nameZh: columnString(stmt, 2),
+                        nameEn: columnString(stmt, 3),
+                        lat: sqlite3_column_double(stmt, 4),
+                        lng: sqlite3_column_double(stmt, 5)
+                    )
+                    list.append((seq, stop))
+                }
+            }
+            sqlite3_finalize(stmt)
+            return list
+        }
+
+        let kmbStops = route.operators.contains(.kmb) ? loadStops(for: .kmb) : []
+        let ctbStops = route.operators.contains(.ctb) ? loadStops(for: .ctb) : []
+
+        if !kmbStops.isEmpty {
+            return kmbStops.map { item in
+                let nearestCTB = ctbStops.min(by: {
+                    item.stop.point.distanceMeters(to: $0.stop.point) < item.stop.point.distanceMeters(to: $1.stop.point)
+                })
+                let matchedCTBID: String?
+                if let nearestCTB, item.stop.point.distanceMeters(to: nearestCTB.stop.point) <= 150.0 {
+                    matchedCTBID = nearestCTB.stop.id
+                } else {
+                    matchedCTBID = nil
+                }
+                return RouteStopOption(
+                    seq: item.seq,
+                    stop: item.stop,
+                    kmbStopID: item.stop.id,
+                    ctbStopID: matchedCTBID
+                )
+            }
+        } else {
+            return ctbStops.map { item in
+                RouteStopOption(
+                    seq: item.seq,
+                    stop: item.stop,
+                    kmbStopID: nil,
+                    ctbStopID: item.stop.id
+                )
+            }
+        }
+    }
 
     // MARK: - Spatial & Direct Route Queries
     func findDirectRoutes(

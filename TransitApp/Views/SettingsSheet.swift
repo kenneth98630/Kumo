@@ -5,6 +5,7 @@ struct SettingsSheet: View {
     let tokens: ThemeTokens
     let onAddDestination: () -> Void
     let onEditDestination: (SavedDestination) -> Void
+    let onManagePinnedRoutes: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var blockedInput: String = ""
@@ -127,7 +128,39 @@ struct SettingsSheet: View {
                             }
                         }
 
-                        // 2. Walk Radius & Route Preferences
+                        // 2. Pinned Custom Bus Routes Card
+                        Button {
+                            onManagePinnedRoutes()
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("常用巴士路線（\(viewModel.pinnedRoutes.count) 條）")
+                                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(tokens.textPrimary)
+                                    Text("手動固定常搭路線與上車站，支援不限距離置頂")
+                                        .font(.system(.caption, design: .rounded))
+                                        .foregroundStyle(tokens.textMuted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(tokens.textMuted)
+                            }
+                            .padding(18)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous)
+                                    .fill(tokens.cardSurface)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous)
+                                    .strokeBorder(tokens.border, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+
+                        // 3. Walk Radius & Route Preferences
                         settingsCard(title: "步行與路線偏好") {
                             VStack(alignment: .leading, spacing: 14) {
                                 VStack(alignment: .leading, spacing: 6) {

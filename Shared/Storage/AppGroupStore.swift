@@ -11,6 +11,7 @@ final class AppGroupStore {
     private enum Keys {
         static let preferences = "radar.preferences.v1"
         static let destinations = "radar.destinations.v1"
+        static let pinnedRoutes = "radar.pinnedRoutes.v1"
         static let snapshot = "radar.snapshot.v1"
         static let lastLocation = "radar.lastLocation.v1"
         static let diagnostics = "radar.diagnostics.v1"
@@ -157,6 +158,41 @@ final class AppGroupStore {
             defaults.set(data, forKey: Keys.destinations)
             touchDiagnosticsWrite(source: source)
         }
+    }
+
+    // MARK: - Pinned Routes
+    func loadPinnedRoutes() -> [PinnedRoute] {
+        guard let data = defaults.data(forKey: Keys.pinnedRoutes),
+              let list = try? decoder.decode([PinnedRoute].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    func savePinnedRoutes(_ list: [PinnedRoute], source: String = "MainApp") {
+        if let data = try? encoder.encode(list) {
+            defaults.set(data, forKey: Keys.pinnedRoutes)
+            touchDiagnosticsWrite(source: source)
+        }
+    }
+
+    /// Cycles activeDestinationID to the next saved destination in order (for Widget one-tap switching).
+    @discardableResult
+    func cycleToNextDestination(source: String = "Widget") -> SavedDestination? {
+        let list = loadDestinations()
+        guard !list.isEmpty else { return nil }
+        var prefs = loadPreferences()
+        let current = resolveActiveDestination().destination
+        let next: SavedDestination
+        if let current, let idx = list.firstIndex(where: { $0.id == current.id }) {
+            next = list[(idx + 1) % list.count]
+        } else {
+            next = list[0]
+        }
+        prefs.activeDestinationID = next.id
+        prefs.autoSwitchByTime = false
+        savePreferences(prefs, source: source)
+        return next
     }
 
     // MARK: - Active Destination Resolution (supports Auto-Switch by Hour)

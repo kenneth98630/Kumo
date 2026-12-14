@@ -8,6 +8,7 @@ import UIKit
 final class RadarViewModel: ObservableObject {
     @Published var preferences: UserPreferences
     @Published var destinations: [SavedDestination]
+    @Published var pinnedRoutes: [PinnedRoute]
     @Published var snapshot: RadarSnapshot?
     @Published var diagnostics: DiagnosticsSnapshot
     @Published var isRefreshing: Bool = false
@@ -22,6 +23,7 @@ final class RadarViewModel: ObservableObject {
     init() {
         self.preferences = AppGroupStore.shared.loadPreferences()
         self.destinations = AppGroupStore.shared.loadDestinations()
+        self.pinnedRoutes = AppGroupStore.shared.loadPinnedRoutes()
         self.snapshot = AppGroupStore.shared.loadSnapshot()
         self.diagnostics = AppGroupStore.shared.loadDiagnostics()
     }
@@ -35,6 +37,11 @@ final class RadarViewModel: ObservableObject {
     }
 
     func bootstrapIfNeeded() async {
+        // Reload preferences & destinations in case the user cycled destination from the Widget
+        self.preferences = store.loadPreferences()
+        self.destinations = store.loadDestinations()
+        self.pinnedRoutes = store.loadPinnedRoutes()
+
         engine.requestLocationPermissionIfNeeded()
         if !indexStore.hasLocalIndex && !isSyncingIndex {
             await syncBusIndex()
@@ -150,6 +157,40 @@ final class RadarViewModel: ObservableObject {
         preferences.blockedRoutes.removeAll { $0 == routeNo }
         persistPreferences(reloadWidgets: true)
         Task { await refreshRadar() }
+    }
+
+    // MARK: - Pinned Routes Management
+    func upsertPinnedRoute(_ route: PinnedRoute) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        var updated = pinnedRoutes
+        if let idx = updated.firstIndex(where: { $0.id == route.id }) {
+            updated[idx] = route
+        } else {
+            updated.insert(route, at: 0)
+        }
+        pinnedRoutes = updated
+        store.savePinnedRoutes(updated, source: "MainApp")
+        WidgetCenter.shared.reloadAllTimelines()
+        Task { await refreshRadar() }
+    }
+
+    func deletePinnedRoute(_ route: PinnedRoute) {
+        pinnedRoutes.removeAll { $0.id == route.id }
+        store.savePinnedRoutes(pinnedRoutes, source: "MainApp")
+        WidgetCenter.shared.reloadAllTimelines()
+        Task { await refreshRadar() }
+    }
+
+    func toggleAlwaysPin(_ route: PinnedRoute) {
+        var copy = route
+        copy.alwaysPin.toggle()
+        upsertPinnedRoute(copy)
+    }
+
+    func updatePinnedDestination(_ route: PinnedRoute, destinationID: UUID?) {
+        var copy = route
+        copy.destinationID = destinationID
+        upsertPinnedRoute(copy)
     }
 
     func persistPreferences(reloadWidgets: Bool = true) {

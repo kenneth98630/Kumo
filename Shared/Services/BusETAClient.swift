@@ -13,6 +13,40 @@ final class BusETAClient {
         self.session = URLSession(configuration: config)
     }
 
+    func fetchArrivals(for pinned: PinnedRoute) async -> [BusArrival] {
+        var results: [BusArrival] = []
+
+        async let kmbTask: [BusArrival] = {
+            if let stopID = pinned.kmbBoardingStopID ?? (pinned.operators.contains(.kmb) ? pinned.boardingStopID : nil) {
+                return await self.fetchKMB(
+                    stopID: stopID,
+                    routeNo: pinned.routeNo,
+                    serviceType: pinned.serviceType,
+                    expectedBound: pinned.boundKMB
+                )
+            }
+            return []
+        }()
+
+        async let ctbTask: [BusArrival] = {
+            if let stopID = pinned.ctbBoardingStopID ?? (pinned.operators.contains(.ctb) && !pinned.operators.contains(.kmb) ? pinned.boardingStopID : nil) {
+                return await self.fetchCTB(
+                    stopID: stopID,
+                    routeNo: pinned.routeNo,
+                    expectedBound: pinned.boundCTB
+                )
+            }
+            return []
+        }()
+
+        let kmbArrivals = await kmbTask
+        let ctbArrivals = await ctbTask
+        results.append(contentsOf: kmbArrivals)
+        results.append(contentsOf: ctbArrivals)
+
+        return mergeAndDeduplicate(results)
+    }
+
     func fetchArrivals(for match: DirectRouteMatch) async -> [BusArrival] {
         var results: [BusArrival] = []
 

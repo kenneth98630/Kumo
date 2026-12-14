@@ -12,8 +12,25 @@ struct SmallRadarWidgetView: View {
             let primary = split.catchable.first
             let secondary = split.catchable.dropFirst().first
 
-            VStack(alignment: .leading, spacing: 6) {
-                // Top Row: Route Pill (+ optional transfer route) | Instant Refresh Button
+            VStack(alignment: .leading, spacing: 5) {
+                // Top Row: Tappable Destination Switcher Pill | Instant Refresh Button
+                HStack(spacing: 4) {
+                    destinationCyclePill
+
+                    Spacer(minLength: 2)
+
+                    Button(intent: RefreshRadarIntent()) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(tokens.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(tokens.controlSurface))
+                            .overlay(Circle().strokeBorder(tokens.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Route Pill Row (+ transfer or pinned star)
                 HStack(spacing: 4) {
                     OperatorBadge(
                         routeNo: top.routeNo,
@@ -32,59 +49,45 @@ struct SmallRadarWidgetView: View {
                             .foregroundStyle(tokens.textSecondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
-                    } else {
-                        Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(tokens.textMuted)
+                    } else if top.isPinned {
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 8, weight: .bold))
+                            Text("常用")
+                                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+                        .fixedSize()
                     }
-
-                    Spacer(minLength: 2)
-
-                    Button(intent: RefreshRadarIntent()) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(tokens.textSecondary)
-                            .frame(width: 24, height: 24)
-                            .background(Circle().fill(tokens.controlSurface))
-                            .overlay(Circle().strokeBorder(tokens.border, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
                 }
 
-                Spacer(minLength: 2)
-
-                // Middle: Stop Name + Walk Time
-                VStack(alignment: .leading, spacing: 2) {
+                // Stop Name + Walk / Distance
+                VStack(alignment: .leading, spacing: 1) {
                     Text(top.boardingStopName)
                         .font(.system(.caption, design: .rounded, weight: .semibold))
                         .foregroundStyle(tokens.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
 
-                    if let transfer = top.transfer {
-                        Text("轉 \(transfer.secondRouteNo) · 步行 \(top.walkToStopMinutes) 分")
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(tokens.textSecondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    } else {
-                        Text("步行約 \(top.walkToStopMinutes) 分")
-                            .font(.system(size: 11, weight: .medium, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(tokens.textSecondary)
-                            .lineLimit(1)
-                    }
+                    Text(subtitleText(for: top))
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
 
-                Spacer(minLength: 2)
+                Spacer(minLength: 0)
 
                 // Bottom: Hero ETA + Next ETA + Timestamp
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
                     if let primary {
                         let mins = primary.minutesFrom(entry.date)
                         Text(mins == 0 ? "即將" : "\(mins)")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
                             .foregroundStyle(mins <= 2 ? tokens.statusWarning : tokens.textPrimary)
@@ -122,12 +125,43 @@ struct SmallRadarWidgetView: View {
         }
     }
 
+    private var destinationCyclePill: some View {
+        Button(intent: CycleDestinationIntent()) {
+            HStack(spacing: 4) {
+                Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                Text(entry.snapshot.destination?.name ?? "Kumo")
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(tokens.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(tokens.textMuted)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(tokens.controlSurface))
+            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func subtitleText(for candidate: RadarCandidate) -> String {
+        if candidate.isFarPinned {
+            return String(format: "距站 %.1f km", candidate.walkToStopMeters / 1000.0)
+        } else if let transfer = candidate.transfer {
+            return "轉 \(transfer.secondRouteNo) · 步行 \(candidate.walkToStopMinutes) 分"
+        } else {
+            return "步行約 \(candidate.walkToStopMinutes) 分"
+        }
+    }
+
     private var fallbackView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Kumo")
-                    .font(.system(.caption, design: .rounded, weight: .bold))
-                    .foregroundStyle(tokens.textPrimary)
+                destinationCyclePill
                 Spacer()
                 Button(intent: RefreshRadarIntent()) {
                     Image(systemName: "arrow.clockwise")
@@ -139,7 +173,7 @@ struct SmallRadarWidgetView: View {
                 .buttonStyle(.plain)
             }
             Spacer()
-            Text(entry.snapshot.statusMessage ?? "點右上刷新以偵測最快回家巴士")
+            Text(entry.snapshot.statusMessage ?? "點右上刷新以偵測最快巴士")
                 .font(.system(.caption, design: .rounded, weight: .medium))
                 .foregroundStyle(tokens.textSecondary)
                 .lineLimit(3)

@@ -38,7 +38,26 @@ struct RouteCardView: View {
                             )
                         }
 
-                        if isHero && candidate.transfer == nil {
+                        if candidate.isPinned {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 9, weight: .bold))
+                                Text("常用")
+                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                Capsule()
+                                    .fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(tokens.isDark ? tokens.borderStrong : tokens.border, lineWidth: 1)
+                            )
+                            .fixedSize()
+                        } else if isHero && candidate.transfer == nil {
                             Text("最快方案")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSakuraDeep)
@@ -69,15 +88,34 @@ struct RouteCardView: View {
                         .minimumScaleFactor(0.8)
 
                     HStack(spacing: 6) {
-                        Label("步行 \(candidate.walkToStopMinutes) 分", systemImage: "figure.walk")
+                        if candidate.isFarPinned {
+                            Label(
+                                String(format: "距站 %.1f km", candidate.walkToStopMeters / 1000.0),
+                                systemImage: "location"
+                            )
                             .monospacedDigit()
-                        Text("·")
-                        Text("\(candidate.stopsBetween) 站")
-                            .monospacedDigit()
-                        if primary != nil {
-                            Text("·")
-                            Text("約 \(totalMins) 分到")
+                            if !candidate.alightingStopName.isEmpty {
+                                Text("·")
+                                Text("往 \(candidate.alightingStopName)")
+                            }
+                        } else if candidate.isPinned {
+                            Label("步行 \(candidate.walkToStopMinutes) 分", systemImage: "figure.walk")
                                 .monospacedDigit()
+                            if !candidate.alightingStopName.isEmpty {
+                                Text("·")
+                                Text("往 \(candidate.alightingStopName)")
+                            }
+                        } else {
+                            Label("步行 \(candidate.walkToStopMinutes) 分", systemImage: "figure.walk")
+                                .monospacedDigit()
+                            Text("·")
+                            Text("\(candidate.stopsBetween) 站")
+                                .monospacedDigit()
+                            if primary != nil {
+                                Text("·")
+                                Text("約 \(totalMins) 分到")
+                                    .monospacedDigit()
+                            }
                         }
                     }
                     .font(.system(.caption, design: .rounded, weight: .medium))
@@ -148,7 +186,7 @@ struct RouteCardView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
-            } else if isHero {
+            } else if isHero && !candidate.isPinned {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: 10, weight: .semibold))

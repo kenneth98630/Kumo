@@ -22,9 +22,9 @@ struct DestinationPickerSheet: View {
 
     private let iconOptions: [(symbol: String, label: String, defaultHome: Bool)] = [
         ("house.fill", "家", true),
-        ("building.2.fill", "公司", false),
         ("graduationcap.fill", "學校", false),
-        ("star.fill", "常用", false)
+        ("briefcase.fill", "公司", false),
+        ("mappin.circle.fill", "其他", false)
     ]
 
     init(

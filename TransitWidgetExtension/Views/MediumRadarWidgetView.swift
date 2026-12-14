@@ -8,16 +8,30 @@ struct MediumRadarWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // Single-line Header
+            // Single-line Header with Tappable Destination Cycle Pill
             HStack(spacing: 6) {
-                Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                Button(intent: CycleDestinationIntent()) {
+                    HStack(spacing: 5) {
+                        Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
 
-                Text("Kumo · \(entry.snapshot.destination?.name ?? "回家")")
-                    .font(.system(.caption, design: .rounded, weight: .bold))
-                    .foregroundStyle(tokens.textPrimary)
-                    .lineLimit(1)
+                        Text(entry.snapshot.destination?.name ?? "Kumo")
+                            .font(.system(.caption, design: .rounded, weight: .bold))
+                            .foregroundStyle(tokens.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(tokens.textMuted)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(tokens.controlSurface))
+                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
 
                 if entry.snapshot.usedCachedLocation {
                     Text("· 快取位置")
@@ -78,15 +92,29 @@ struct MediumRadarWidgetView: View {
                 fixedWidth: 52
             )
 
-            // Column 2: Stop Name + Walk Time
+            // Column 2: Stop Name (+ minimal ★ pinned tag) + Walk / Transfer / Distance
             VStack(alignment: .leading, spacing: 1) {
-                Text(candidate.boardingStopName)
-                    .font(.system(.caption, design: .rounded, weight: .semibold))
-                    .foregroundStyle(tokens.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                HStack(spacing: 4) {
+                    if candidate.isPinned {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                    }
+                    Text(candidate.boardingStopName)
+                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                        .foregroundStyle(tokens.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
 
-                if let transfer = candidate.transfer {
+                if candidate.isFarPinned {
+                    Text(String(format: "常用 · 距站 %.1f km", candidate.walkToStopMeters / 1000.0))
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else if let transfer = candidate.transfer {
                     Text("轉 \(transfer.secondRouteNo) (\(transfer.transferStopName)) · 步行 \(candidate.walkToStopMinutes) 分")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .monospacedDigit()
@@ -94,7 +122,7 @@ struct MediumRadarWidgetView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 } else {
-                    Text("步行 \(candidate.walkToStopMinutes) 分")
+                    Text(candidate.isPinned ? "常用 · 步行 \(candidate.walkToStopMinutes) 分" : "步行 \(candidate.walkToStopMinutes) 分")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(tokens.textMuted)
