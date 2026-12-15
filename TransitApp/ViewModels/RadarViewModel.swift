@@ -19,6 +19,8 @@ final class RadarViewModel: ObservableObject {
     private let indexStore = BusIndexStore.shared
     private let engine = RadarEngine.shared
     private var hasBootstrapped = false
+    private var refreshTask: Task<Void, Never>? = nil
+    private var refreshGeneration: Int = 0
 
     init() {
         self.preferences = AppGroupStore.shared.loadPreferences()
@@ -55,16 +57,24 @@ final class RadarViewModel: ObservableObject {
     }
 
     func refreshRadar(triggerHaptic: Bool = false) async {
-        guard !isRefreshing else { return }
         if triggerHaptic {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
+        refreshTask?.cancel()
+        refreshGeneration += 1
+        let gen = refreshGeneration
         isRefreshing = true
-        let newSnapshot = await engine.refreshSnapshot(source: "MainApp")
-        self.snapshot = newSnapshot
-        self.diagnostics = store.loadDiagnostics()
-        self.isRefreshing = false
-        WidgetCenter.shared.reloadAllTimelines()
+
+        let task = Task {
+            let newSnapshot = await self.engine.refreshSnapshot(source: "MainApp")
+            guard !Task.isCancelled && gen == self.refreshGeneration else { return }
+            self.snapshot = newSnapshot
+            self.diagnostics = self.store.loadDiagnostics()
+            self.isRefreshing = false
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        refreshTask = task
+        await task.value
     }
 
     func syncBusIndex() async {

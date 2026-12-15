@@ -57,6 +57,7 @@ final class NearbyBusViewModel: ObservableObject {
     @Published var searchQuery: String = ""
     @Published var rows: [NearbyRouteRow] = []
     @Published var isLoading: Bool = false
+    @Published var loadingItemIDs: Set<String> = []
     @Published var updatedAt: Date = Date()
     @Published var statusNote: String? = nil
 
@@ -66,6 +67,8 @@ final class NearbyBusViewModel: ObservableObject {
     private var arrivalsByItemID: [String: [BusArrival]] = [:]
     private var loadedItemIDs = Set<String>()
     private var ctbLazyLimit: Int = 12
+    private var loadTask: Task<Void, Never>? = nil
+    private var loadGeneration: Int = 0
     private var searchFetchTask: Task<Void, Never>? = nil
 
     private let locationProvider = LocationProvider()
@@ -110,71 +113,97 @@ final class NearbyBusViewModel: ObservableObject {
             return
         }
 
-        guard !isLoading else { return }
+        // Cancel any in-flight fetch so radius changes or manual refresh are never silently dropped.
+        loadTask?.cancel()
+        loadGeneration += 1
+        let gen = loadGeneration
+        let targetRadius = radiusMeters
         isLoading = true
         statusNote = nil
         ctbLazyLimit = 12
 
-        let locRes = await locationProvider.fetchCurrentLocation(timeoutSeconds: 4.0)
-        guard let userPoint = locRes.point else {
-            statusNote = "無法取得定位，請檢查定位權限"
-            isLoading = false
-            return
-        }
+        let task = Task {
+            let locRes = await self.locationProvider.fetchCurrentLocation(timeoutSeconds: 4.0)
+            guard !Task.isCancelled && gen == self.loadGeneration else { return }
 
-        let items = indexStore.findNearbyRoutes(around: userPoint, radiusMeters: radiusMeters)
-        self.rawItems = items
-        self.arrivalsByItemID = [:]
-        self.loadedItemIDs = []
-        self.updatedAt = Date()
-        self.lastFetchedAt = Date()
-        self.lastFetchedRadius = radiusMeters
+            guard let userPoint = locRes.point else {
+                self.statusNote = "無法取得定位，請檢查定位權限"
+                self.isLoading = false
+                return
+            }
 
-        if items.isEmpty {
-            statusNote = "附近 \(Int(radiusMeters))m 內暫無九巴或城巴站點"
-            self.rows = []
+            let items = self.indexStore.findNearbyRoutes(around: userPoint, radiusMeters: targetRadius)
+            guard !Task.isCancelled && gen == self.loadGeneration else { return }
+
+            self.rawItems = items
+            self.arrivalsByItemID = [:]
+            self.loadedItemIDs = []
+            self.updatedAt = Date()
+            self.lastFetchedAt = Date()
+            self.lastFetchedRadius = targetRadius
+
+            if items.isEmpty {
+                self.statusNote = "附近 \(Int(targetRadius))m 內暫無九巴或城巴站點"
+                self.rows = []
+                self.isLoading = false
+                return
+            }
+
+            // 1. Batch-fetch ALL KMB stops with bounded concurrency (max 6 simultaneous requests)
+            let uniqueKMBStopIDs = Array(Set(items.compactMap(\.kmbStopID)))
+            var kmbBatchesByStop: [String: [String: [BusArrival]]] = [:]
+            let maxConcurrent = 6
+            await withTaskGroup(of: (String, [String: [BusArrival]]).self) { group in
+                var index = 0
+                for _ in 0..<min(maxConcurrent, uniqueKMBStopIDs.count) {
+                    let sid = uniqueKMBStopIDs[index]
+                    index += 1
+                    group.addTask {
+                        let batch = await self.etaClient.fetchKMBStopETABatch(stopID: sid)
+                        return (sid, batch)
+                    }
+                }
+                for await (sid, batch) in group {
+                    kmbBatchesByStop[sid] = batch
+                    if index < uniqueKMBStopIDs.count && !Task.isCancelled {
+                        let nextSID = uniqueKMBStopIDs[index]
+                        index += 1
+                        group.addTask {
+                            let nextBatch = await self.etaClient.fetchKMBStopETABatch(stopID: nextSID)
+                            return (nextSID, nextBatch)
+                        }
+                    }
+                }
+            }
+
+            guard !Task.isCancelled && gen == self.loadGeneration else { return }
+
+            // Populate KMB arrivals for all KMB & joint routes
+            for item in items {
+                if let ksid = item.kmbStopID, let stopBatch = kmbBatchesByStop[ksid] {
+                    let bound = item.route.boundKMB ?? ""
+                    let key = "\(item.route.routeNo.uppercased())|\(bound)|\(item.route.serviceType)"
+                    let kmbList = stopBatch[key] ?? []
+                    self.arrivalsByItemID[item.id] = kmbList
+                    if item.route.operatorKind == .kmb {
+                        self.loadedItemIDs.insert(item.id)
+                    }
+                }
+            }
+
+            // 2. Immediately fetch CTB ETAs for ALL joint routes + first `ctbLazyLimit` (12) pure-CTB routes
+            let jointCTBItems = items.filter { $0.route.operatorKind == .joint && $0.ctbStopID != nil }
+            let pureCTBItems = items.filter { $0.route.operatorKind == .ctb && $0.ctbStopID != nil }
+            let initialCTBTargets = jointCTBItems + Array(pureCTBItems.prefix(self.ctbLazyLimit))
+
+            await self.fetchAndMergeCTB(for: initialCTBTargets)
+            guard !Task.isCancelled && gen == self.loadGeneration else { return }
+
+            self.rebuildRows()
             self.isLoading = false
-            return
         }
-
-        // 1. Batch-fetch ALL KMB stops in 1 call per unique stop_id (fast & polite!)
-        let uniqueKMBStopIDs = Array(Set(items.compactMap(\.kmbStopID)))
-        var kmbBatchesByStop: [String: [String: [BusArrival]]] = [:]
-        await withTaskGroup(of: (String, [String: [BusArrival]]).self) { group in
-            for sid in uniqueKMBStopIDs {
-                group.addTask {
-                    let batch = await self.etaClient.fetchKMBStopETABatch(stopID: sid)
-                    return (sid, batch)
-                }
-            }
-            for await (sid, batch) in group {
-                kmbBatchesByStop[sid] = batch
-            }
-        }
-
-        // Populate KMB arrivals for all KMB & joint routes
-        for item in items {
-            if let ksid = item.kmbStopID, let stopBatch = kmbBatchesByStop[ksid] {
-                let bound = item.route.boundKMB ?? ""
-                let key = "\(item.route.routeNo.uppercased())|\(bound)|\(item.route.serviceType)"
-                let kmbList = stopBatch[key] ?? []
-                arrivalsByItemID[item.id] = kmbList
-                if item.route.operatorKind == .kmb {
-                    loadedItemIDs.insert(item.id)
-                }
-            }
-        }
-
-        // 2. Immediately fetch CTB ETAs for ALL joint routes (so Citybus departures on joint routes are never missed!)
-        //    + first `ctbLazyLimit` (12) pure-CTB routes!
-        let jointCTBItems = items.filter { $0.route.operatorKind == .joint && $0.ctbStopID != nil }
-        let pureCTBItems = items.filter { $0.route.operatorKind == .ctb && $0.ctbStopID != nil }
-        let initialCTBTargets = jointCTBItems + Array(pureCTBItems.prefix(ctbLazyLimit))
-
-        await fetchAndMergeCTB(for: initialCTBTargets)
-
-        rebuildRows()
-        self.isLoading = false
+        loadTask = task
+        await task.value
     }
 
     /// Immediately prioritizes fetching ETAs for CTB routes matching the search query
@@ -200,6 +229,16 @@ final class NearbyBusViewModel: ObservableObject {
         }
     }
 
+    func loadCTBForItem(_ item: NearbyRouteItem) async {
+        guard !loadedItemIDs.contains(item.id),
+              !loadingItemIDs.contains(item.id),
+              item.ctbStopID != nil else { return }
+        loadingItemIDs.insert(item.id)
+        await fetchAndMergeCTB(for: [item])
+        loadingItemIDs.remove(item.id)
+        rebuildRows()
+    }
+
     func loadMoreCTB() async {
         let remaining = rawItems.filter { !loadedItemIDs.contains($0.id) && $0.ctbStopID != nil }
         guard !remaining.isEmpty else { return }
@@ -208,23 +247,43 @@ final class NearbyBusViewModel: ObservableObject {
     }
 
     private func fetchAndMergeCTB(for targets: [NearbyRouteItem]) async {
-        guard !targets.isEmpty else { return }
+        let validTargets = targets.filter { $0.ctbStopID != nil }
+        guard !validTargets.isEmpty else { return }
+        let maxConcurrent = 6
         await withTaskGroup(of: (String, [BusArrival]).self) { group in
-            for item in targets {
-                guard let csid = item.ctbStopID else { continue }
-                group.addTask {
-                    let ctbList = await self.etaClient.fetchCTBArrivals(
-                        stopID: csid,
-                        routeNo: item.route.routeNo,
-                        expectedBound: item.route.boundCTB
-                    )
-                    return (item.id, ctbList)
+            var index = 0
+            for _ in 0..<min(maxConcurrent, validTargets.count) {
+                let item = validTargets[index]
+                index += 1
+                if let csid = item.ctbStopID {
+                    group.addTask {
+                        let ctbList = await self.etaClient.fetchCTBArrivals(
+                            stopID: csid,
+                            routeNo: item.route.routeNo,
+                            expectedBound: item.route.boundCTB
+                        )
+                        return (item.id, ctbList)
+                    }
                 }
             }
             for await (itemID, ctbList) in group {
                 let existing = arrivalsByItemID[itemID] ?? []
                 arrivalsByItemID[itemID] = etaClient.mergeArrivals(existing + ctbList)
                 loadedItemIDs.insert(itemID)
+                if index < validTargets.count && !Task.isCancelled {
+                    let nextItem = validTargets[index]
+                    index += 1
+                    if let csid = nextItem.ctbStopID {
+                        group.addTask {
+                            let nextList = await self.etaClient.fetchCTBArrivals(
+                                stopID: csid,
+                                routeNo: nextItem.route.routeNo,
+                                expectedBound: nextItem.route.boundCTB
+                            )
+                            return (nextItem.id, nextList)
+                        }
+                    }
+                }
             }
         }
     }

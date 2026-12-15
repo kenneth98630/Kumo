@@ -15,9 +15,8 @@ struct RefreshRadarIntent: AppIntent {
     static var description = IntentDescription("即時更新定位與香港巴士到站時間")
 
     func perform() async throws -> some IntentResult {
-        if BusIndexStore.shared.hasLocalIndex {
-            _ = await RadarEngine.shared.refreshSnapshot(source: "Widget")
-        }
+        // Trigger WidgetKit timeline reload directly so RadarTimelineProvider runs a single fresh GPS + ETA fetch
+        // (avoids double GPS/API requests and WidgetKit 30s timeout).
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
@@ -29,9 +28,6 @@ struct CycleDestinationIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         _ = AppGroupStore.shared.cycleToNextDestination(source: "Widget")
-        if BusIndexStore.shared.hasLocalIndex {
-            _ = await RadarEngine.shared.refreshSnapshot(source: "Widget")
-        }
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }

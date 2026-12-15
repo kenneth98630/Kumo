@@ -404,7 +404,7 @@ final class RadarEngine {
         guard let leg2 = pinned.transferLeg, let userPoint else { return false }
         let distToLeg2 = userPoint.distanceMeters(to: leg2.boardingPoint)
         let distToLeg1 = userPoint.distanceMeters(to: pinned.boardingPoint)
-        return distToLeg2 <= 300.0 && distToLeg1 > 500.0
+        return distToLeg2 <= 250.0 && (distToLeg1 > 500.0 || distToLeg2 * 2.5 < distToLeg1)
     }
 
     private func fetchPinnedCandidates(

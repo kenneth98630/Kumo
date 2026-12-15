@@ -114,6 +114,8 @@ final class AppGroupStore {
     /// Uses SHA256 hash deduplication so later `CycleDestinationIntent` switches are never overwritten.
     @discardableResult
     func applySyncCodeIfChanged(_ rawCode: String?) -> SyncCodeApplyResult {
+        // When native App Group is healthy (C:OK), never let a stale Widget syncCode overwrite live shared data.
+        guard !isAppGroupAvailable else { return .unchanged }
         guard let rawCode else { return .empty }
         let cleaned = rawCode.components(separatedBy: .whitespacesAndNewlines).joined()
         guard !cleaned.isEmpty else { return .empty }

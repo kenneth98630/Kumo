@@ -199,14 +199,18 @@ struct HomeRadarView: View {
                         .buttonStyle(.plain)
                     }
 
-                    ForEach(Array(snapshot.candidates.enumerated()), id: \.element.id) { index, candidate in
-                        RouteCardView(
-                            candidate: candidate,
-                            tokens: tokens,
-                            now: snapshot.updatedAt,
-                            isHero: index == 0
-                        )
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        VStack(spacing: 12) {
+                            ForEach(Array(snapshot.candidates.enumerated()), id: \.element.id) { index, candidate in
+                                RouteCardView(
+                                    candidate: candidate,
+                                    tokens: tokens,
+                                    now: context.date,
+                                    isHero: index == 0
+                                )
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            }
+                        }
                     }
 
                     if snapshot.distantPinnedCount > 0 {

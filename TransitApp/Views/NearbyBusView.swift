@@ -179,6 +179,9 @@ struct NearbyBusView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             Button {
+                if !row.etaLoaded && row.item.ctbStopID != nil {
+                    Task { await nearbyVM.loadCTBForItem(row.item) }
+                }
                 withAnimation(.easeInOut(duration: 0.2)) {
                     if isExpanded {
                         expandedRowID = nil
@@ -252,6 +255,9 @@ struct NearbyBusView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(tokens.textMuted)
                             }
+                        } else if nearbyVM.loadingItemIDs.contains(row.id) {
+                            ProgressView()
+                                .controlSize(.small)
                         } else if !row.etaLoaded {
                             Text("點擊載入")
                                 .font(.system(.caption2, design: .rounded))
@@ -346,6 +352,16 @@ struct NearbyBusView: View {
                             .font(.system(.subheadline, design: .rounded, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle((disp.allMissed || mins <= 2) ? tokens.statusWarning : tokens.textPrimary)
+                    } else if nearbyVM.loadingItemIDs.contains(row.id) {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else if !row.etaLoaded && row.item.ctbStopID != nil {
+                        Button("載入") {
+                            Task { await nearbyVM.loadCTBForItem(row.item) }
+                        }
+                        .font(.system(.caption2, design: .rounded, weight: .semibold))
+                        .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                        .buttonStyle(.plain)
                     } else {
                         Text("暫無")
                             .font(.system(.caption, design: .rounded))

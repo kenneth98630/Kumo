@@ -99,26 +99,98 @@ final class BusIndexStore {
         return nil
     }
 
-    /// Resolves the active readable database URL (prefers user-synced writable DB, falls back to bundled DB).
-    private func resolveReadableDatabase() -> (url: URL, isImmutableBundle: Bool)? {
-        if FileManager.default.fileExists(atPath: dbURL.path) {
-            return (dbURL, false)
-        }
-        if let bundled = bundledDatabaseURL, FileManager.default.fileExists(atPath: bundled.path) {
-            return (bundled, true)
-        }
-        return nil
+    private var cachedResolvedDB: (url: URL, isImmutableBundle: Bool)?
+    private let resolveLock = NSLock()
+
+    /// Invalidates cached DB resolution after a manual remote sync writes a fresh writable DB.
+    func invalidateResolvedDatabaseCache() {
+        resolveLock.lock()
+        cachedResolvedDB = nil
+        resolveLock.unlock()
     }
 
-    /// Opens the active SQLite database safely for reading.
+    /// Reads the `updated_at` ISO8601 timestamp from a specific SQLite file without caching.
+    private func readUpdatedAt(from url: URL, isImmutableBundle: Bool) -> Date? {
+        guard let db = openSpecificReadOnlyDatabase(url: url, isImmutableBundle: isImmutableBundle) else {
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'updated_at' LIMIT 1;", -1, &stmt, nil) == SQLITE_OK else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        let raw = String(cString: cStr)
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: raw) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: raw)
+    }
+
+    /// Resolves the active readable database URL by comparing `meta.updated_at` between the user-synced writable DB
+    /// and the app-bundled DB, so a newer app update's pre-built index is never shadowed by a stale writable file.
+    private func resolveReadableDatabase() -> (url: URL, isImmutableBundle: Bool)? {
+        resolveLock.lock()
+        if let cached = cachedResolvedDB, FileManager.default.fileExists(atPath: cached.url.path) {
+            resolveLock.unlock()
+            return cached
+        }
+        resolveLock.unlock()
+
+        let hasWritable = FileManager.default.fileExists(atPath: dbURL.path)
+        let bundled = bundledDatabaseURL
+        let hasBundled = bundled.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+
+        var chosen: (url: URL, isImmutableBundle: Bool)?
+        if hasWritable, let bundled, hasBundled {
+            let writableDate = readUpdatedAt(from: dbURL, isImmutableBundle: false) ?? .distantPast
+            let bundledDate = readUpdatedAt(from: bundled, isImmutableBundle: true) ?? .distantPast
+            if bundledDate >= writableDate {
+                chosen = (bundled, true)
+            } else {
+                chosen = (dbURL, false)
+            }
+        } else if hasWritable {
+            chosen = (dbURL, false)
+        } else if let bundled, hasBundled {
+            chosen = (bundled, true)
+        }
+
+        resolveLock.lock()
+        cachedResolvedDB = chosen
+        resolveLock.unlock()
+        return chosen
+    }
+
+    /// Describes the active SQLite source ("bundled" or "writable") and file size for diagnostics.
+    var activeDatabaseSourceDescription: String {
+        guard let target = resolveReadableDatabase() else { return "無索引" }
+        let kind = target.isImmutableBundle ? "內建預編 (immutable)" : "手動同步 (writable)"
+        let sizeMB: String
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: target.url.path),
+           let bytes = attrs[.size] as? NSNumber {
+            sizeMB = String(format: "%.1f MB", bytes.doubleValue / (1024.0 * 1024.0))
+        } else {
+            sizeMB = "?"
+        }
+        return "\(kind) · \(sizeMB)"
+    }
+
+    /// Opens a specific SQLite database safely for reading.
     /// Bundled databases MUST be opened with `?immutable=1` + `SQLITE_OPEN_URI` to prevent `SQLITE_CANTOPEN`
     /// when SQLite attempts to create lock/journal files inside a read-only iOS app bundle.
-    private func openReadOnlyDatabase() -> OpaquePointer? {
-        guard let target = resolveReadableDatabase() else { return nil }
+    private func openSpecificReadOnlyDatabase(url: URL, isImmutableBundle: Bool) -> OpaquePointer? {
         var db: OpaquePointer?
         let rc: Int32
-        if target.isImmutableBundle {
-            let encodedPath = target.url.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? target.url.path
+        if isImmutableBundle {
+            var allowed = CharacterSet.urlPathAllowed
+            allowed.remove(charactersIn: "?#")
+            let encodedPath = url.path.addingPercentEncoding(withAllowedCharacters: allowed) ?? url.path
             let uri = "file://\(encodedPath)?immutable=1"
             rc = sqlite3_open_v2(
                 uri,
@@ -128,7 +200,7 @@ final class BusIndexStore {
             )
         } else {
             rc = sqlite3_open_v2(
-                target.url.path,
+                url.path,
                 &db,
                 SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
                 nil
@@ -139,6 +211,11 @@ final class BusIndexStore {
             return nil
         }
         return db
+    }
+
+    private func openReadOnlyDatabase() -> OpaquePointer? {
+        guard let target = resolveReadableDatabase() else { return nil }
+        return openSpecificReadOnlyDatabase(url: target.url, isImmutableBundle: target.isImmutableBundle)
     }
 
     var hasLocalIndex: Bool {
@@ -209,6 +286,7 @@ final class BusIndexStore {
 
         let payload = try JSONDecoder().decode(HKBusCrawlingPayload.self, from: data)
         let metadata = try buildSQLiteAtomically(from: payload)
+        invalidateResolvedDatabaseCache()
         await DebugLogger.shared.recordIndexStats(
             stopCount: metadata.stopCount,
             routeCount: metadata.routeCount,
@@ -443,16 +521,17 @@ final class BusIndexStore {
             var kmbID: String? = kmbHits.min(by: { $0.dist < $1.dist })?.stop.id
             var ctbID: String? = ctbHits.min(by: { $0.dist < $1.dist })?.stop.id
 
-            // Strictly pair joint-route counterpart stop within 100m of the primary boarding stop
+            // Strictly pair joint-route counterpart stop within 100m of the primary boarding stop.
+            // If no counterpart stop exists within 100m, explicitly clear it to nil instead of pairing a distant stop.
             if best.route.operatorKind == .joint {
-                if let kBest = kmbHits.min(by: { $0.stop.point.distanceMeters(to: best.stop.point) < $1.stop.point.distanceMeters(to: best.stop.point) }),
-                   kBest.stop.point.distanceMeters(to: best.stop.point) <= 100.0 {
-                    kmbID = kBest.stop.id
-                }
-                if let cBest = ctbHits.min(by: { $0.stop.point.distanceMeters(to: best.stop.point) < $1.stop.point.distanceMeters(to: best.stop.point) }),
-                   cBest.stop.point.distanceMeters(to: best.stop.point) <= 100.0 {
-                    ctbID = cBest.stop.id
-                }
+                let nearKmb = kmbHits
+                    .filter { $0.stop.point.distanceMeters(to: best.stop.point) <= 100.0 }
+                    .min(by: { $0.stop.point.distanceMeters(to: best.stop.point) < $1.stop.point.distanceMeters(to: best.stop.point) })
+                let nearCtb = ctbHits
+                    .filter { $0.stop.point.distanceMeters(to: best.stop.point) <= 100.0 }
+                    .min(by: { $0.stop.point.distanceMeters(to: best.stop.point) < $1.stop.point.distanceMeters(to: best.stop.point) })
+                kmbID = nearKmb?.stop.id
+                ctbID = nearCtb?.stop.id
             }
 
             items.append(
@@ -649,16 +728,19 @@ final class BusIndexStore {
             }
         }
 
-        // 2. Fallback: Circular route check (same routeKey, downstream seq >= alightSeq returning near origin)
-        let sameStops = stopsForRoute(route)
-        let minCircularSeq = alight?.seq ?? board.seq
-        if let matched = matchReverseStops(
-            in: sameStops,
-            minBoardSeq: minCircularSeq,
-            boardAnchor: targetBoardAnchor,
-            alightAnchor: targetAlightAnchor
-        ) {
-            return ReversedLegResult(route: route, board: matched.board, alight: matched.alight)
+        // 2. Fallback: Circular route check (outbound route with downstream seq > board.seq returning near origin)
+        let isOutbound = (route.boundKMB == "O" || route.boundCTB == "O")
+        if isOutbound {
+            let sameStops = stopsForRoute(route)
+            let minCircularSeq = alight?.seq ?? (board.seq + 1)
+            if let matched = matchReverseStops(
+                in: sameStops,
+                minBoardSeq: minCircularSeq,
+                boardAnchor: targetBoardAnchor,
+                alightAnchor: targetAlightAnchor
+            ), matched.board.stop.id != board.stop.id, matched.board.seq > board.seq {
+                return ReversedLegResult(route: route, board: matched.board, alight: matched.alight)
+            }
         }
 
         // 3. One-way express route (no valid reverse)
