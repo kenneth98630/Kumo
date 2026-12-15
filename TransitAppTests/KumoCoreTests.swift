@@ -107,7 +107,7 @@ final class KumoCoreTests: XCTestCase {
           "p": [],
           "t": "light",
           "r": 500,
-          "s": "fastestTotal",
+          "s": "fastestHome",
           "b": [],
           "a": "11111111-1111-1111-1111-111111111111"
         }

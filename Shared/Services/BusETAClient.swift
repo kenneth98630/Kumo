@@ -316,9 +316,11 @@ final class BusETAClient {
         let sorted = arrivals.sorted { $0.etaDate < $1.etaDate }
         var deduped: [BusArrival] = []
         for item in sorted {
-            if let last = deduped.last,
-               last.busOperator == item.busOperator,
-               abs(last.etaDate.timeIntervalSince(item.etaDate)) < 35 {
+            let isDuplicate = deduped.contains { existing in
+                existing.busOperator == item.busOperator &&
+                abs(existing.etaDate.timeIntervalSince(item.etaDate)) < 35
+            }
+            if isDuplicate {
                 continue
             }
             deduped.append(item)
