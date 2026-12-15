@@ -12,6 +12,7 @@ struct KumoSyncPayload: Codable {
     let w: WalkingPace?         // walkingPace (Optional for v0.5.0 KUMO1 backward compatibility)
     let asw: Bool?              // autoSwitchByTime (Optional for v0.5.0/v0.6.0 backward compatibility)
     let sh: Int?                // homeSwitchHour (Optional for v0.5.0/v0.6.0 backward compatibility)
+    let m: RouteSortMode?       // sortMode (Optional for v0.5.0/v0.6.x backward compatibility)
 }
 
 enum WidgetSyncCode {
@@ -32,7 +33,8 @@ enum WidgetSyncCode {
             a: preferences.activeDestinationID,
             w: preferences.walkingPace,
             asw: preferences.autoSwitchByTime,
-            sh: preferences.homeSwitchHour
+            sh: preferences.homeSwitchHour,
+            m: preferences.sortMode
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

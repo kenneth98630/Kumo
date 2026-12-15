@@ -223,6 +223,17 @@ struct NearbyBusView: View {
                                 tokens: tokens,
                                 compact: true
                             )
+                            if let fareText = BusFareFormatter.format(row.item.fare) {
+                                Text(fareText)
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface))
+                                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                                    .fixedSize()
+                            }
                             Text("往 \(row.item.route.destZh)")
                                 .font(.system(.subheadline, design: .rounded, weight: .semibold))
                                 .foregroundStyle(tokens.textPrimary)
@@ -365,6 +376,13 @@ struct NearbyBusView: View {
                         .foregroundStyle(tokens.textSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
+                    if let fareText = BusFareFormatter.format(row.item.fare) {
+                        Text(fareText)
+                            .font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.textMuted)
+                            .fixedSize()
+                    }
                     Spacer()
                     if let primary = disp.primary {
                         let mins = primary.minutesFrom(now)

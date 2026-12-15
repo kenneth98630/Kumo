@@ -89,6 +89,24 @@ struct RouteCardView: View {
                                 .fixedSize()
                         }
 
+                        if let fareText = candidate.formattedFare {
+                            Text(fareText)
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface)
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(tokens.border, lineWidth: 1)
+                                )
+                                .fixedSize()
+                        }
+
                         if let missed = missedFirst {
                             Text("前\(missed.minutesFrom(now))分趕不上")
                                 .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -246,14 +264,15 @@ struct RouteCardView: View {
     }
 
     private func transferFooterText(_ transfer: TransferLegInfo) -> String {
+        let estNote = candidate.isEstimatedFare ? " · 未計轉乘優惠" : ""
         if let leg2ETAs = transfer.secondArrivals, !leg2ETAs.isEmpty {
             let mins = leg2ETAs.prefix(2).map { item -> String in
                 let m = item.minutesFrom(now)
                 return m == 0 ? "即將" : "\(m)分"
             }.joined(separator: " / ")
-            return "轉 \(transfer.secondRouteNo)（\(transfer.transferStopName)）· 即時 \(mins)"
+            return "轉 \(transfer.secondRouteNo)（\(transfer.transferStopName)）· 即時 \(mins)\(estNote)"
         }
-        return "於 \(transfer.transferStopName) 轉乘 \(transfer.secondRouteNo) → \(candidate.alightingStopName)"
+        return "於 \(transfer.transferStopName) 轉乘 \(transfer.secondRouteNo) → \(candidate.alightingStopName)\(estNote)"
     }
 
     private func etaHighlightColor(minutes: Int) -> Color {

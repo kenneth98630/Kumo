@@ -147,7 +147,8 @@ struct RadarTimelineProvider: AppIntentTimelineProvider {
             arrivals: [
                 BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(4 * 60), remark: ""),
                 BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(14 * 60), remark: "")
-            ]
+            ],
+            fare: 27.0
         )
         let c2 = RadarCandidate(
             routeKey: "sample-101",
@@ -165,7 +166,8 @@ struct RadarTimelineProvider: AppIntentTimelineProvider {
             arrivals: [
                 BusArrival(busOperator: .ctb, etaDate: now.addingTimeInterval(6 * 60), remark: ""),
                 BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(15 * 60), remark: "")
-            ]
+            ],
+            fare: 12.9
         )
         return RadarSnapshot(
             updatedAt: now,

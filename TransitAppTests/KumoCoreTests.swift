@@ -66,6 +66,7 @@ final class KumoCoreTests: XCTestCase {
         prefs.activeDestinationID = school.id
         prefs.autoSwitchByTime = true
         prefs.homeSwitchHour = 18
+        prefs.sortMode = .cheapest
 
         let encoded = WidgetSyncCode.encode(
             destinations: [home, school],
@@ -87,6 +88,7 @@ final class KumoCoreTests: XCTestCase {
         XCTAssertEqual(decoded?.a, school.id)
         XCTAssertEqual(decoded?.asw, true)
         XCTAssertEqual(decoded?.sh, 18)
+        XCTAssertEqual(decoded?.m, .cheapest)
 
         // Invalid prefix returns nil
         XCTAssertNil(WidgetSyncCode.decode("INVALID:abc123"))
@@ -126,6 +128,7 @@ final class KumoCoreTests: XCTestCase {
         XCTAssertNil(decoded?.w)
         XCTAssertNil(decoded?.asw)
         XCTAssertNil(decoded?.sh)
+        XCTAssertNil(decoded?.m)
     }
 
     // MARK: - 2. Display Arrivals (Missed Bus Promotion + All-Missed Fallback + Far Pinned)
@@ -200,11 +203,109 @@ final class KumoCoreTests: XCTestCase {
         XCTAssertEqual(merged[1].busOperator, .ctb)
     }
 
+    // MARK: - 4. Section Fare Parsing, Null Guard & Formatting (v0.7.0)
+    func testFareParsingNullGuardAndFormatting() {
+        XCTAssertNil(BusIndexStore.parsePositiveFare(nil))
+        XCTAssertNil(BusIndexStore.parsePositiveFare(""))
+        XCTAssertNil(BusIndexStore.parsePositiveFare("0"))
+        XCTAssertNil(BusIndexStore.parsePositiveFare("0.0"))
+        XCTAssertNil(BusIndexStore.parsePositiveFare("-4.5"))
+        XCTAssertNil(BusIndexStore.parsePositiveFare("N/A"))
+        XCTAssertEqual(BusIndexStore.parsePositiveFare("6.8"), 6.8)
+        XCTAssertEqual(BusIndexStore.parsePositiveFare("27.0"), 27.0)
+
+        XCTAssertEqual(BusFareFormatter.format(27.0), "$27")
+        XCTAssertEqual(BusFareFormatter.format(6.8), "$6.8")
+        XCTAssertEqual(BusFareFormatter.format(18.5, isEstimated: true), "~$18.5")
+        XCTAssertNil(BusFareFormatter.format(0.0))
+        XCTAssertNil(BusFareFormatter.format(nil))
+    }
+
+    // MARK: - 5. Transfer Fare Estimation (v0.7.0)
+    func testTransferFareEstimationRequiresBothLegs() {
+        let both = RadarEngine.combineTransferFares(leg1Fare: 6.8, leg2Fare: 11.7)
+        XCTAssertEqual(both.fare, 18.5)
+        XCTAssertTrue(both.isEstimated)
+
+        let missingSecond = RadarEngine.combineTransferFares(leg1Fare: 6.8, leg2Fare: nil)
+        XCTAssertNil(missingSecond.fare)
+        XCTAssertFalse(missingSecond.isEstimated)
+
+        let zeroFirst = RadarEngine.combineTransferFares(leg1Fare: 0.0, leg2Fare: 11.7)
+        XCTAssertNil(zeroFirst.fare)
+        XCTAssertFalse(zeroFirst.isEstimated)
+    }
+
+    // MARK: - 6. Cheapest Sort Mode Tiered Anti-Trap Algorithm (v0.7.0)
+    func testCheapestSortPrioritizesCatchableWithin25MinAndBreaksCloseTiesBySpeed() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Super cheap ($4.5) but 35 min wait -> Tier 2 (must NOT beat Tier 1!)
+        let cheapSlowWait = makeCandidate(
+            routeNo: "CHEAP_LATE",
+            walkMeters: 200,
+            rideMinutes: 20,
+            fare: 4.5,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(35 * 60), remark: "")]
+        )
+        // Pricier ($12.9), 6 min wait -> Tier 1
+        let priceyCatchable = makeCandidate(
+            routeNo: "PRICEY",
+            walkMeters: 200,
+            rideMinutes: 15,
+            fare: 12.9,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(6 * 60), remark: "")]
+        )
+        // Mid-cheap ($6.8), 10 min wait, 30 min ride -> Tier 1
+        let cheapSlower = makeCandidate(
+            routeNo: "CHEAP_SLOW",
+            walkMeters: 200,
+            rideMinutes: 30,
+            fare: 6.8,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(10 * 60), remark: "")]
+        )
+        // Within $0.5 ($7.2 vs $6.8), much faster total time -> must beat $6.8!
+        let nearTieFaster = makeCandidate(
+            routeNo: "TIE_FAST",
+            walkMeters: 200,
+            rideMinutes: 12,
+            fare: 7.2,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(5 * 60), remark: "")]
+        )
+        // Unknown fare (nil), 5 min wait -> Tier 1, ranked after known fares
+        let unknownFare = makeCandidate(
+            routeNo: "NO_FARE",
+            walkMeters: 200,
+            rideMinutes: 10,
+            fare: nil,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(5 * 60), remark: "")]
+        )
+
+        let sorted = RadarEngine.sortRadarCandidates(
+            [cheapSlowWait, priceyCatchable, cheapSlower, nearTieFaster, unknownFare],
+            sortMode: .cheapest,
+            sortStrategy: .fastestHome,
+            at: now
+        )
+
+        XCTAssertEqual(
+            sorted.map(\.routeNo),
+            ["TIE_FAST", "CHEAP_SLOW", "PRICEY", "NO_FARE", "CHEAP_LATE"]
+        )
+    }
+
     // MARK: - Helper
-    private func makeCandidate(walkMeters: Double, isPinned: Bool, arrivals: [BusArrival]) -> RadarCandidate {
+    private func makeCandidate(
+        routeNo: String = "968",
+        walkMeters: Double,
+        isPinned: Bool = false,
+        rideMinutes: Double = 30,
+        fare: Double? = nil,
+        arrivals: [BusArrival]
+    ) -> RadarCandidate {
         RadarCandidate(
-            routeKey: "968-1-O",
-            routeNo: "968",
+            routeKey: "\(routeNo)-1-O",
+            routeNo: routeNo,
             operatorKind: .kmb,
             destinationName: "元朗（西）",
             boardingStopID: "S1",
@@ -214,10 +315,12 @@ final class KumoCoreTests: XCTestCase {
             walkToStopMeters: walkMeters,
             walkFromStopMeters: 150,
             stopsBetween: 6,
-            estimatedRideMinutes: 30,
+            estimatedRideMinutes: rideMinutes,
             arrivals: arrivals,
             isPinned: isPinned,
-            walkSpeedMetersPerMinute: 75.0
+            walkSpeedMetersPerMinute: 75.0,
+            fare: fare,
+            isEstimatedFare: false
         )
     }
 }

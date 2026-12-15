@@ -206,6 +206,47 @@ struct PinnedRoute: Codable, Identifiable, Equatable {
     }
 }
 
+enum RouteSortMode: String, Codable, CaseIterable, Identifiable {
+    case fastest
+    case cheapest
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .fastest: return "最快到達"
+        case .cheapest: return "價格優先"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .fastest: return "最快"
+        case .cheapest: return "平價"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .fastest: return "綜合步行、等車與車程時間，推薦最快到達路線"
+        case .cheapest: return "優先顯示 25 分鐘內可趕上的最平價路線（價差 ≤ $0.5 時以較快者優先）"
+        }
+    }
+}
+
+enum BusFareFormatter {
+    /// Formats a valid positive fare cleanly (`$6.8`, `$27`, or `~$18.5` for estimated transfer fares).
+    /// Returns `nil` when fare is `nil` or `<= 0`.
+    static func format(_ fare: Double?, isEstimated: Bool = false) -> String? {
+        guard let fare, fare.isFinite, fare > 0 else { return nil }
+        let prefix = isEstimated ? "~$" : "$"
+        if abs(fare - round(fare)) < 0.005 {
+            return String(format: "%@%.0f", prefix, round(fare))
+        }
+        return String(format: "%@%.1f", prefix, fare)
+    }
+}
+
 enum SortStrategy: String, Codable, CaseIterable, Identifiable {
     case fastestHome
     case soonestBus
@@ -252,13 +293,14 @@ struct UserPreferences: Codable, Equatable {
     var homeSwitchHour: Int = 17 // After 17:00 default to Home; morning 06:00-16:59 default to Work if set
     var blockedRoutes: [String] = []
     var sortStrategy: SortStrategy = .fastestHome
+    var sortMode: RouteSortMode = .fastest
     var activeDestinationID: UUID? = nil
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
         case theme, walkRadiusMeters, walkingPace, autoSwitchByTime
-        case homeSwitchHour, blockedRoutes, sortStrategy, activeDestinationID
+        case homeSwitchHour, blockedRoutes, sortStrategy, sortMode, activeDestinationID
     }
 
     init(from decoder: Decoder) throws {
@@ -270,6 +312,7 @@ struct UserPreferences: Codable, Equatable {
         homeSwitchHour = try c.decodeIfPresent(Int.self, forKey: .homeSwitchHour) ?? 17
         blockedRoutes = try c.decodeIfPresent([String].self, forKey: .blockedRoutes) ?? []
         sortStrategy = try c.decodeIfPresent(SortStrategy.self, forKey: .sortStrategy) ?? .fastestHome
+        sortMode = try c.decodeIfPresent(RouteSortMode.self, forKey: .sortMode) ?? .fastest
         activeDestinationID = try c.decodeIfPresent(UUID.self, forKey: .activeDestinationID)
     }
 }
@@ -370,6 +413,12 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
     let isPinned: Bool
     let isTransferRelay: Bool
     let walkSpeedMetersPerMinute: Double
+    let fare: Double?
+    let isEstimatedFare: Bool
+
+    var formattedFare: String? {
+        BusFareFormatter.format(fare, isEstimated: isEstimatedFare)
+    }
 
     /// True when a pinned route is shown from far away (> 1 km, e.g. `alwaysPin == true`).
     /// Prevents marking all ETAs as "missed" and displays distance in km instead of walk minutes.
@@ -394,7 +443,9 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         transfer: TransferLegInfo? = nil,
         isPinned: Bool = false,
         isTransferRelay: Bool = false,
-        walkSpeedMetersPerMinute: Double = AppConstants.walkingSpeedMetersPerMinute
+        walkSpeedMetersPerMinute: Double = AppConstants.walkingSpeedMetersPerMinute,
+        fare: Double? = nil,
+        isEstimatedFare: Bool = false
     ) {
         self.routeKey = routeKey
         self.routeNo = routeNo
@@ -413,6 +464,8 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         self.isPinned = isPinned
         self.isTransferRelay = isTransferRelay
         self.walkSpeedMetersPerMinute = walkSpeedMetersPerMinute
+        self.fare = (fare != nil && fare! > 0) ? fare : nil
+        self.isEstimatedFare = isEstimatedFare
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -420,7 +473,7 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         case boardingStopID, boardingStopName, alightingStopID, alightingStopName
         case walkToStopMeters, walkFromStopMeters, stopsBetween
         case estimatedRideMinutes, arrivals, transfer, isPinned, isTransferRelay
-        case walkSpeedMetersPerMinute
+        case walkSpeedMetersPerMinute, fare, isEstimatedFare
     }
 
     init(from decoder: Decoder) throws {
@@ -442,6 +495,9 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         isTransferRelay = try c.decodeIfPresent(Bool.self, forKey: .isTransferRelay) ?? false
         walkSpeedMetersPerMinute = try c.decodeIfPresent(Double.self, forKey: .walkSpeedMetersPerMinute) ?? AppConstants.walkingSpeedMetersPerMinute
+        let rawFare = try c.decodeIfPresent(Double.self, forKey: .fare)
+        fare = (rawFare != nil && rawFare! > 0) ? rawFare : nil
+        isEstimatedFare = try c.decodeIfPresent(Bool.self, forKey: .isEstimatedFare) ?? false
     }
 
     var walkToStopMinutes: Int {

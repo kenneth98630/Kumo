@@ -167,15 +167,16 @@ struct SmallRadarWidgetView: View {
     }
 
     private func subtitleText(for candidate: RadarCandidate, missedFirst: BusArrival?) -> String {
+        let farePart = candidate.formattedFare.map { " · \($0)" } ?? ""
         if let missed = missedFirst {
-            return "前\(missed.minutesFrom(entry.date))分趕不上"
+            return "前\(missed.minutesFrom(entry.date))分趕不上\(farePart)"
         }
         if candidate.isFarPinned {
-            return String(format: "距站 %.1f km", candidate.walkToStopMeters / 1000.0)
+            return String(format: "距站 %.1f km%@", candidate.walkToStopMeters / 1000.0, farePart)
         } else if let transfer = candidate.transfer {
-            return "轉 \(transfer.secondRouteNo) · 步行 \(candidate.walkToStopMinutes) 分"
+            return "轉 \(transfer.secondRouteNo) · 步\(candidate.walkToStopMinutes)分\(farePart)"
         } else {
-            return "步行約 \(candidate.walkToStopMinutes) 分"
+            return "步\(candidate.walkToStopMinutes)分\(farePart)"
         }
     }
 

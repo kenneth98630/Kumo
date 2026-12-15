@@ -16,8 +16,9 @@ struct LockScreenRadarView: View {
             let missedFirst = disp.missedFirst
 
             VStack(alignment: .leading, spacing: 3) {
-                // Line 1 (Bold): Destination Icon (+ ★ if pinned) + Route (or Leg1->Leg2) · Stop Name
-                Text("\(prefix)\(top.isPinned ? " ★" : "") \(routeTitle(for: top)) · \(top.boardingStopName)")
+                // Line 1 (Bold): Destination Icon (+ ★ if pinned) + Route (+ compact fare when space allows) · Stop Name
+                let farePart = (missedFirst == nil && top.transfer == nil) ? (top.formattedFare.map { " \($0)" } ?? "") : ""
+                Text("\(prefix)\(top.isPinned ? " ★" : "") \(routeTitle(for: top))\(farePart) · \(top.boardingStopName)")
                     .font(.system(.headline, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .lineLimit(1)

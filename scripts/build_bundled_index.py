@@ -37,6 +37,23 @@ def download_json() -> dict:
     raise RuntimeError(f"Unable to download HK bus index: {last_err}")
 
 
+def parse_positive_fare(raw) -> float | None:
+    """Parses a HK bus section fare string/number; returns None for null, empty, non-numeric, or <= 0."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return None
+    try:
+        val = float(raw)
+        if val > 0 and val < 1000:
+            return round(val, 2)
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
 def build_sqlite(payload: dict, out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     if out_path.exists():
@@ -72,6 +89,8 @@ def build_sqlite(payload: dict, out_path: Path) -> None:
             co TEXT NOT NULL,
             stop_id TEXT NOT NULL,
             seq INTEGER NOT NULL,
+            fare REAL,
+            fare_holiday REAL,
             PRIMARY KEY (route_key, co, seq)
         );
         """
@@ -88,15 +107,20 @@ def build_sqlite(payload: dict, out_path: Path) -> None:
             continue
 
         stops_by_co = item.get("stops") or {}
+        fares_raw = item.get("fares") if isinstance(item.get("fares"), list) else []
+        fares_hol_raw = item.get("faresHoliday") if isinstance(item.get("faresHoliday"), list) else []
         inserted_any = False
         for co in cos:
             sids = stops_by_co.get(co) or []
             if len(sids) < 2:
                 continue
             for seq, sid in enumerate(sids, 1):
+                idx = seq - 1
+                fare_val = parse_positive_fare(fares_raw[idx]) if idx < len(fares_raw) else None
+                fare_hol_val = parse_positive_fare(fares_hol_raw[idx]) if idx < len(fares_hol_raw) else None
                 cur.execute(
-                    "INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?)",
-                    (route_key, co, sid, seq),
+                    "INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?,?,?)",
+                    (route_key, co, sid, seq, fare_val, fare_hol_val),
                 )
                 used_stops.add(sid)
                 inserted_any = True
@@ -220,7 +244,17 @@ def verify_sqlite(db_path: Path) -> None:
         if missing:
             raise RuntimeError(f"Missing required SQLite indexes: {sorted(missing)}")
 
-        print(f"[build_bundled_index] Verified OK: quick_check=ok journal=delete stops={stops_n} routes={routes_n} indexes={len(actual_indexes)}")
+        invalid_fares = cur.execute(
+            "SELECT COUNT(*) FROM route_stops WHERE (fare IS NOT NULL AND fare <= 0) OR (fare_holiday IS NOT NULL AND fare_holiday <= 0);"
+        ).fetchone()[0]
+        if invalid_fares > 0:
+            raise RuntimeError(f"Found {invalid_fares} non-positive fares in route_stops!")
+
+        valid_fares = cur.execute("SELECT COUNT(*) FROM route_stops WHERE fare IS NOT NULL;").fetchone()[0]
+        if valid_fares < 10000:
+            raise RuntimeError(f"Unexpectedly few section fares populated: {valid_fares}")
+
+        print(f"[build_bundled_index] Verified OK: quick_check=ok journal=delete stops={stops_n} routes={routes_n} fares={valid_fares} indexes={len(actual_indexes)}")
     finally:
         con.close()
 

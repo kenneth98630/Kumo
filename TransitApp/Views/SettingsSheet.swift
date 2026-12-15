@@ -283,19 +283,19 @@ struct SettingsSheet: View {
                                 Divider().overlay(tokens.border)
 
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("排序邏輯")
+                                    Text("推薦排序模式")
                                         .font(.system(.subheadline, design: .rounded, weight: .medium))
                                         .foregroundStyle(tokens.textPrimary)
 
                                     HStack(spacing: 8) {
-                                        ForEach(SortStrategy.allCases) { strategy in
-                                            let selected = viewModel.preferences.sortStrategy == strategy
+                                        ForEach(RouteSortMode.allCases) { mode in
+                                            let selected = viewModel.preferences.sortMode == mode
                                             Button {
-                                                viewModel.preferences.sortStrategy = strategy
+                                                viewModel.preferences.sortMode = mode
                                                 viewModel.persistPreferences(reloadWidgets: true)
                                                 Task { await viewModel.refreshRadar() }
                                             } label: {
-                                                Text(strategy == .fastestHome ? "最快到家" : "最快來車")
+                                                Text(mode.displayName)
                                                     .font(.system(.caption, design: .rounded, weight: .semibold))
                                                     .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textSecondary)
                                                     .frame(maxWidth: .infinity)
@@ -309,6 +309,53 @@ struct SettingsSheet: View {
                                                     )
                                             }
                                             .buttonStyle(.plain)
+                                        }
+                                    }
+
+                                    Text(viewModel.preferences.sortMode.descriptionText)
+                                        .font(.system(.caption2, design: .rounded))
+                                        .foregroundStyle(tokens.textMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+
+                                    if !AppGroupStore.shared.isAppGroupAvailable {
+                                        Text("免費自簽提醒：更改排序後請點上方「一鍵複製小組件配置碼」同步至桌面小組件。")
+                                            .font(.system(.caption2, design: .rounded, weight: .medium))
+                                            .foregroundStyle(tokens.statusWarning)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+
+                                if viewModel.preferences.sortMode == .fastest {
+                                    Divider().overlay(tokens.border)
+
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("最快到達細項")
+                                            .font(.system(.subheadline, design: .rounded, weight: .medium))
+                                            .foregroundStyle(tokens.textPrimary)
+
+                                        HStack(spacing: 8) {
+                                            ForEach(SortStrategy.allCases) { strategy in
+                                                let selected = viewModel.preferences.sortStrategy == strategy
+                                                Button {
+                                                    viewModel.preferences.sortStrategy = strategy
+                                                    viewModel.persistPreferences(reloadWidgets: true)
+                                                    Task { await viewModel.refreshRadar() }
+                                                } label: {
+                                                    Text(strategy == .fastestHome ? "最快到家" : "最快來車")
+                                                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                                                        .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textSecondary)
+                                                        .frame(maxWidth: .infinity)
+                                                        .padding(.vertical, 8)
+                                                        .background(
+                                                            Capsule().fill(
+                                                                selected
+                                                                    ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                                                                    : tokens.controlSurface
+                                                            )
+                                                        )
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
                                         }
                                     }
                                 }

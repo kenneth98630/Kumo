@@ -107,11 +107,13 @@ struct MediumRadarWidgetView: View {
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
                     }
-                    Text(candidate.boardingStopName)
+                    let stopTitle = candidate.formattedFare.map { "\(candidate.boardingStopName) · \($0)" } ?? candidate.boardingStopName
+                    Text(stopTitle)
                         .font(.system(.caption, design: .rounded, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(tokens.textPrimary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.85)
                 }
 
                 if let missed = missedFirst {

@@ -185,6 +185,19 @@ struct HomeRadarView: View {
                             }
                             .buttonStyle(.plain)
                         }
+                        if viewModel.preferences.sortMode == .cheapest {
+                            HStack(spacing: 4) {
+                                Image(systemName: "dollarsign.circle")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("價格優先")
+                                    .font(.system(.caption, design: .rounded, weight: .semibold))
+                            }
+                            .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface))
+                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                        }
                         Spacer(minLength: 8)
                         Button {
                             showPinnedRoutes = true

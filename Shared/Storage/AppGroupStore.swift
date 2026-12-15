@@ -140,6 +140,7 @@ final class AppGroupStore {
         prefs.sortStrategy = payload.s
         prefs.blockedRoutes = payload.b
         prefs.walkingPace = payload.w ?? .normal
+        prefs.sortMode = payload.m ?? .fastest
         prefs.activeDestinationID = payload.a ?? payload.d.first?.id
         prefs.autoSwitchByTime = payload.asw ?? false
         if let switchHour = payload.sh {

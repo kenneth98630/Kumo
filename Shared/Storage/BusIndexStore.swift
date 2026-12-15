@@ -9,6 +9,7 @@ struct DirectRouteMatch {
     let ctbBoardingStopID: String?
     let stopsBetween: Int
     let totalRouteStops: Int
+    let fare: Double?
 }
 
 struct TransferRouteMatch {
@@ -20,6 +21,7 @@ struct TransferRouteMatch {
     let transferWalkMeters: Double
     let secondStopsBetween: Int
     let secondTotalRouteStops: Int
+    let secondFare: Double?
 }
 
 struct RouteStopOption: Identifiable, Hashable {
@@ -38,6 +40,7 @@ struct NearbyRouteItem: Identifiable, Hashable {
     let ctbStopID: String?
     let distanceMeters: Double
     let seq: Int
+    let fare: Double?
 }
 
 struct TransferRouteSuggestion: Identifiable, Hashable {
@@ -333,6 +336,8 @@ final class BusIndexStore {
             co TEXT NOT NULL,
             stop_id TEXT NOT NULL,
             seq INTEGER NOT NULL,
+            fare REAL,
+            fare_holiday REAL,
             PRIMARY KEY (route_key, co, seq)
         );
         CREATE INDEX idx_stops_lat_lng ON stops(lat, lng);
@@ -358,7 +363,7 @@ final class BusIndexStore {
         ) == SQLITE_OK,
         sqlite3_prepare_v2(
             db,
-            "INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?)",
+            "INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?,?,?)",
             -1, &insertRouteStopStmt, nil
         ) == SQLITE_OK else {
             sqlite3_finalize(insertRouteStmt)
@@ -371,6 +376,8 @@ final class BusIndexStore {
             guard !supportedCos.isEmpty else { continue }
 
             var insertedAnyStop = false
+            let faresRaw = item.fares ?? []
+            let faresHolRaw = item.faresHoliday ?? []
             for co in supportedCos {
                 guard let stopIDs = item.stops[co], stopIDs.count >= 2 else { continue }
                 for (index, stopID) in stopIDs.enumerated() {
@@ -379,6 +386,21 @@ final class BusIndexStore {
                     sqlite3_bind_text(insertRouteStopStmt, 2, co, -1, sqliteTransient)
                     sqlite3_bind_text(insertRouteStopStmt, 3, stopID, -1, sqliteTransient)
                     sqlite3_bind_int(insertRouteStopStmt, 4, Int32(index + 1))
+
+                    let fareVal: Double? = index < faresRaw.count ? Self.parsePositiveFare(faresRaw[index]?.value) : nil
+                    if let f = fareVal {
+                        sqlite3_bind_double(insertRouteStopStmt, 5, f)
+                    } else {
+                        sqlite3_bind_null(insertRouteStopStmt, 5)
+                    }
+
+                    let fareHolVal: Double? = index < faresHolRaw.count ? Self.parsePositiveFare(faresHolRaw[index]?.value) : nil
+                    if let fh = fareHolVal {
+                        sqlite3_bind_double(insertRouteStopStmt, 6, fh)
+                    } else {
+                        sqlite3_bind_null(insertRouteStopStmt, 6)
+                    }
+
                     sqlite3_step(insertRouteStopStmt)
                     usedStopIDs.insert(stopID)
                     insertedAnyStop = true
@@ -485,11 +507,13 @@ final class BusIndexStore {
         let stopMap = Dictionary(uniqueKeysWithValues: expandedStops.map { ($0.id, $0) })
         let idsSQL = expandedStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
 
+        let isHoliday = Self.isHolidayDate()
         let sql = """
         SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
                r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
                rs.co, rs.stop_id, rs.seq,
-               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops,
+               rs.fare, rs.fare_holiday
         FROM route_stops rs
         JOIN routes r ON r.route_key = rs.route_key
         WHERE rs.stop_id IN (\(idsSQL));
@@ -501,6 +525,7 @@ final class BusIndexStore {
             let stop: BusStopRecord
             let seq: Int
             let dist: Double
+            let fare: Double?
         }
 
         var hitsByRouteKey: [String: [RawHit]] = [:]
@@ -514,10 +539,11 @@ final class BusIndexStore {
                 let totalStops = max(2, Int(sqlite3_column_int(stmt, 12)))
                 if seq >= totalStops { continue } // Terminus (alighting only)
 
+                let fare = effectiveFare(stmt: stmt, fareCol: 13, holidayCol: 14, isHoliday: isHoliday)
                 let dist = center.distanceMeters(to: stop.point)
                 let route = parseRoute(stmt: stmt)
                 hitsByRouteKey[route.routeKey, default: []].append(
-                    RawHit(route: route, co: co, stop: stop, seq: seq, dist: dist)
+                    RawHit(route: route, co: co, stop: stop, seq: seq, dist: dist, fare: fare)
                 )
             }
         }
@@ -545,6 +571,7 @@ final class BusIndexStore {
                 ctbID = nearCtb?.stop.id
             }
 
+            let resolvedFare = best.fare ?? hits.compactMap(\.fare).first
             items.append(
                 NearbyRouteItem(
                     route: best.route,
@@ -552,7 +579,8 @@ final class BusIndexStore {
                     kmbStopID: kmbID,
                     ctbStopID: ctbID,
                     distanceMeters: best.dist,
-                    seq: best.seq
+                    seq: best.seq,
+                    fare: resolvedFare
                 )
             )
         }
@@ -1088,12 +1116,14 @@ final class BusIndexStore {
         let originIDsSQL = originStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
         let destIDsSQL = destStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
 
+        let isHoliday = Self.isHolidayDate()
         let sql = """
         SELECT
             r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
             r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
             b.co, b.stop_id, b.seq, a.stop_id, a.seq,
-            (SELECT COUNT(*) FROM route_stops rs WHERE rs.route_key = r.route_key AND rs.co = b.co) AS total_stops
+            (SELECT COUNT(*) FROM route_stops rs WHERE rs.route_key = r.route_key AND rs.co = b.co) AS total_stops,
+            b.fare, b.fare_holiday
         FROM route_stops b
         JOIN route_stops a ON b.route_key = a.route_key AND b.co = a.co AND b.seq < a.seq
         JOIN routes r ON r.route_key = b.route_key
@@ -1109,6 +1139,7 @@ final class BusIndexStore {
             let stopsBetween: Int
             let totalStops: Int
             let combinedWalkMeters: Double
+            let fare: Double?
         }
 
         var groupedByRouteKey: [String: [RawPair]] = [:]
@@ -1134,6 +1165,7 @@ final class BusIndexStore {
                 let aStopID = columnString(stmt, 12)
                 let aSeq = Int(sqlite3_column_int(stmt, 13))
                 let totalStops = max(2, Int(sqlite3_column_int(stmt, 14)))
+                let fare = effectiveFare(stmt: stmt, fareCol: 15, holidayCol: 16, isHoliday: isHoliday)
 
                 guard let bStop = originMap[bStopID], let aStop = destMap[aStopID] else { continue }
 
@@ -1157,7 +1189,8 @@ final class BusIndexStore {
                     alightingStop: aStop,
                     stopsBetween: max(1, aSeq - bSeq),
                     totalStops: totalStops,
-                    combinedWalkMeters: walkDist
+                    combinedWalkMeters: walkDist,
+                    fare: fare
                 )
                 groupedByRouteKey[routeKey, default: []].append(pair)
             }
@@ -1179,7 +1212,8 @@ final class BusIndexStore {
                     kmbBoardingStopID: bestKMB?.boardingStop.id,
                     ctbBoardingStopID: bestCTB?.boardingStop.id,
                     stopsBetween: best.stopsBetween,
-                    totalRouteStops: best.totalStops
+                    totalRouteStops: best.totalStops,
+                    fare: best.fare ?? pairs.compactMap(\.fare).first
                 )
             )
         }
@@ -1228,6 +1262,7 @@ final class BusIndexStore {
             let boardSeq: Int
             let totalStops: Int
             let walkMeters: Double
+            let fare: Double?
         }
 
         struct Leg2Alight {
@@ -1239,13 +1274,15 @@ final class BusIndexStore {
             let walkMeters: Double
         }
 
+        let isHoliday = Self.isHolidayDate()
         // 1. Collect best boarding stop per (route_key, co) from originStops
         let originIDsSQL = originStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
         let leg1BoardSQL = """
         SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
                r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
                rs.co, rs.stop_id, rs.seq,
-               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops,
+               rs.fare, rs.fare_holiday
         FROM route_stops rs
         JOIN routes r ON r.route_key = rs.route_key
         WHERE rs.stop_id IN (\(originIDsSQL));
@@ -1266,6 +1303,7 @@ final class BusIndexStore {
                 let seq = Int(sqlite3_column_int(stmt, 11))
                 let totalStops = max(2, Int(sqlite3_column_int(stmt, 12)))
                 if seq >= totalStops { continue } // Cannot board at terminus
+                let fare = effectiveFare(stmt: stmt, fareCol: 13, holidayCol: 14, isHoliday: isHoliday)
 
                 let routeKey = columnString(stmt, 0)
                 let walkM = origin.distanceMeters(to: bStop.point)
@@ -1278,7 +1316,8 @@ final class BusIndexStore {
                 let route = parseRoute(stmt: stmt)
                 leg1ByRouteCo[key] = Leg1Board(
                     route: route, co: co, boardStop: bStop,
-                    boardSeq: seq, totalStops: totalStops, walkMeters: walkM
+                    boardSeq: seq, totalStops: totalStops, walkMeters: walkM,
+                    fare: fare
                 )
                 if co == .kmb { kmbBoardByRouteKey[routeKey] = stopID }
                 if co == .ctb { ctbBoardByRouteKey[routeKey] = stopID }
@@ -1359,12 +1398,13 @@ final class BusIndexStore {
             let leg2: Leg2Alight
             let stop: BusStopRecord
             let stopsBetween: Int
+            let fare: Double?
         }
 
         let leg2Lookup = Dictionary(uniqueKeysWithValues: leg2List.map { ("\($0.route.routeKey)|\($0.co.rawValue)", $0) })
         let leg2RouteKeysSQL = leg2List.map { "'\($0.route.routeKey.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
         let leg2StopsSQL = """
-        SELECT rs.route_key, rs.co, rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng
+        SELECT rs.route_key, rs.co, rs.seq, s.id, s.name_zh, s.name_en, s.lat, s.lng, rs.fare, rs.fare_holiday
         FROM route_stops rs
         JOIN stops s ON s.id = rs.stop_id
         WHERE rs.route_key IN (\(leg2RouteKeysSQL));
@@ -1387,8 +1427,9 @@ final class BusIndexStore {
                     lat: sqlite3_column_double(stmt, 6),
                     lng: sqlite3_column_double(stmt, 7)
                 )
+                let leg2Fare = effectiveFare(stmt: stmt, fareCol: 8, holidayCol: 9, isHoliday: isHoliday)
                 let gk = gridKey(lat: stop.lat, lng: stop.lng)
-                grid[gk, default: []].append(Leg2Node(leg2: l2, stop: stop, stopsBetween: l2.alightSeq - seq))
+                grid[gk, default: []].append(Leg2Node(leg2: l2, stop: stop, stopsBetween: l2.alightSeq - seq, fare: leg2Fare))
             }
         }
         sqlite3_finalize(stmt)
@@ -1466,7 +1507,8 @@ final class BusIndexStore {
                                 kmbBoardingStopID: kmbBoardByRouteKey[l1.route.routeKey],
                                 ctbBoardingStopID: ctbBoardByRouteKey[l1.route.routeKey],
                                 stopsBetween: stops1,
-                                totalRouteStops: l1.totalStops
+                                totalRouteStops: l1.totalStops,
+                                fare: l1.fare
                             )
                             let tm = TransferRouteMatch(
                                 firstLeg: firstMatch,
@@ -1476,7 +1518,8 @@ final class BusIndexStore {
                                 finalAlightStop: node.leg2.alightStop,
                                 transferWalkMeters: transferWalk,
                                 secondStopsBetween: stops2,
-                                secondTotalRouteStops: node.leg2.totalStops
+                                secondTotalRouteStops: node.leg2.totalStops,
+                                secondFare: node.fare
                             )
                             bestByPair[pairKey] = ScoredTransfer(score: score, match: tm)
                         }
@@ -1548,6 +1591,44 @@ final class BusIndexStore {
         return results
     }
 
+    /// Looks up the section fare for a specific route and boarding stop (prefers Sunday holiday fare when applicable).
+    func fareForStop(routeKey: String, stopID: String, at date: Date = Date()) -> Double? {
+        guard let db = openReadOnlyDatabase() else { return nil }
+        defer { sqlite3_close(db) }
+
+        let isHoliday = Self.isHolidayDate(date)
+        var stmt: OpaquePointer?
+        let sql = "SELECT fare, fare_holiday FROM route_stops WHERE route_key = ? AND stop_id = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+
+        sqlite3_bind_text(stmt, 1, routeKey, -1, sqliteTransient)
+        sqlite3_bind_text(stmt, 2, stopID, -1, sqliteTransient)
+
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return effectiveFare(stmt: stmt, fareCol: 0, holidayCol: 1, isHoliday: isHoliday)
+    }
+
+    static func parsePositiveFare(_ raw: String?) -> Double? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+              let val = Double(trimmed), val.isFinite, val > 0, val < 1000 else {
+            return nil
+        }
+        return (val * 100).rounded() / 100
+    }
+
+    static func isHolidayDate(_ date: Date = Date()) -> Bool {
+        Calendar.current.component(.weekday, from: date) == 1
+    }
+
+    private func effectiveFare(stmt: OpaquePointer?, fareCol: Int32, holidayCol: Int32, isHoliday: Bool) -> Double? {
+        let regular: Double? = sqlite3_column_type(stmt, fareCol) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, fareCol)
+        let holiday: Double? = sqlite3_column_type(stmt, holidayCol) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, holidayCol)
+        let chosen = isHoliday ? (holiday ?? regular) : regular
+        guard let chosen, chosen.isFinite, chosen > 0 else { return nil }
+        return chosen
+    }
+
     private func columnString(_ stmt: OpaquePointer?, _ index: Int32) -> String {
         guard let ptr = sqlite3_column_text(stmt, index) else { return "" }
         return String(cString: ptr)
@@ -1575,6 +1656,8 @@ private struct HKRouteItem: Decodable {
     let serviceType: FlexibleString?
     let stops: [String: [String]]
     let bound: [String: String]?
+    let fares: [FlexibleString?]?
+    let faresHoliday: [FlexibleString?]?
 }
 
 /// Decodes JSON values that may be String, Int, or Double (e.g. `serviceType` in hk-bus-crawling).

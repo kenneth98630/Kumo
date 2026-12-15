@@ -263,6 +263,7 @@ final class RadarEngine {
             userPoint: userPoint,
             destination: destination,
             walkSpeed: walkSpeed,
+            sortMode: prefs.sortMode,
             now: now
         )
 
@@ -291,7 +292,9 @@ final class RadarEngine {
                         transfer: nil,
                         isPinned: false,
                         isTransferRelay: false,
-                        walkSpeedMetersPerMinute: walkSpeed
+                        walkSpeedMetersPerMinute: walkSpeed,
+                        fare: match.fare,
+                        isEstimatedFare: false
                     )
                 }
             }
@@ -321,6 +324,11 @@ final class RadarEngine {
                         secondStopsBetween: tMatch.secondStopsBetween
                     )
 
+                    let combinedTransferFare = Self.combineTransferFares(
+                        leg1Fare: tMatch.firstLeg.fare,
+                        leg2Fare: tMatch.secondFare
+                    )
+
                     return RadarCandidate(
                         routeKey: tMatch.firstLeg.route.routeKey,
                         routeNo: tMatch.firstLeg.route.routeNo,
@@ -338,7 +346,9 @@ final class RadarEngine {
                         transfer: transferInfo,
                         isPinned: false,
                         isTransferRelay: false,
-                        walkSpeedMetersPerMinute: walkSpeed
+                        walkSpeedMetersPerMinute: walkSpeed,
+                        fare: combinedTransferFare.fare,
+                        isEstimatedFare: combinedTransferFare.isEstimated
                     )
                 }
             }
@@ -357,20 +367,12 @@ final class RadarEngine {
         let activeRadar = radarCandidates.filter { !$0.arrivals.isEmpty }
         let radarPool = activeRadar.isEmpty ? radarCandidates : activeRadar
 
-        let sortedRadar: [RadarCandidate]
-        switch prefs.sortStrategy {
-        case .fastestHome:
-            sortedRadar = radarPool.sorted {
-                $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now)
-            }
-        case .soonestBus:
-            sortedRadar = radarPool.sorted { lhs, rhs in
-                let lMin = lhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
-                let rMin = rhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
-                if lMin != rMin { return lMin < rMin }
-                return lhs.estimatedTotalMinutes(at: now) < rhs.estimatedTotalMinutes(at: now)
-            }
-        }
+        let sortedRadar = Self.sortRadarCandidates(
+            radarPool,
+            sortMode: prefs.sortMode,
+            sortStrategy: prefs.sortStrategy,
+            at: now
+        )
 
         // Pinned routes ALWAYS go first, followed by radar recommendations
         let combined = pinnedCandidates + sortedRadar
@@ -407,11 +409,103 @@ final class RadarEngine {
         return distToLeg2 <= 250.0 && (distToLeg1 > 500.0 || distToLeg2 * 2.5 < distToLeg1)
     }
 
+    /// Combines two leg fares for a 1-transfer route. Only sums when BOTH legs have valid positive fares.
+    static func combineTransferFares(leg1Fare: Double?, leg2Fare: Double?) -> (fare: Double?, isEstimated: Bool) {
+        guard let f1 = leg1Fare, f1 > 0, let f2 = leg2Fare, f2 > 0 else {
+            return (nil, false)
+        }
+        let total = ((f1 + f2) * 100).rounded() / 100
+        return (total, true)
+    }
+
+    /// Sorts non-pinned radar candidates according to `RouteSortMode` (`.fastest` vs `.cheapest`).
+    /// In `.cheapest` mode:
+    /// - Tier 1: routes with a catchable arrival waiting <= 25 min
+    /// - Tier 2: routes waiting > 25 min, all missed, or no live ETA
+    /// Within each tier: lower fare first (known fare before `nil`); if fare diff <= $0.5, faster total time wins.
+    static func sortRadarCandidates(
+        _ candidates: [RadarCandidate],
+        sortMode: RouteSortMode,
+        sortStrategy: SortStrategy,
+        at now: Date
+    ) -> [RadarCandidate] {
+        switch sortMode {
+        case .fastest:
+            switch sortStrategy {
+            case .fastestHome:
+                return candidates.sorted {
+                    $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now)
+                }
+            case .soonestBus:
+                return candidates.sorted { lhs, rhs in
+                    let lMin = lhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+                    let rMin = rhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+                    if lMin != rMin { return lMin < rMin }
+                    return lhs.estimatedTotalMinutes(at: now) < rhs.estimatedTotalMinutes(at: now)
+                }
+            }
+
+        case .cheapest:
+            func isReasonablyCatchable(_ c: RadarCandidate) -> Bool {
+                guard let first = c.primaryCatchableArrival(at: now) else { return false }
+                return first.minutesFrom(now) <= 25
+            }
+
+            return candidates.sorted { lhs, rhs in
+                let lTier1 = isReasonablyCatchable(lhs)
+                let rTier1 = isReasonablyCatchable(rhs)
+                if lTier1 != rTier1 {
+                    return lTier1 && !rTier1
+                }
+                return compareByFareThenTime(lhs, rhs, at: now)
+            }
+        }
+    }
+
+    /// Sorts pinned routes: transfer relay first; in `.cheapest` mode orders by fare ascending (tie-break <= $0.5 by time).
+    static func sortPinnedCandidates(
+        _ candidates: [RadarCandidate],
+        sortMode: RouteSortMode,
+        at now: Date
+    ) -> [RadarCandidate] {
+        candidates.sorted { lhs, rhs in
+            if lhs.isTransferRelay != rhs.isTransferRelay {
+                return lhs.isTransferRelay && !rhs.isTransferRelay
+            }
+            if sortMode == .cheapest {
+                return compareByFareThenTime(lhs, rhs, at: now)
+            }
+            if abs(lhs.walkToStopMeters - rhs.walkToStopMeters) > 250 {
+                return lhs.walkToStopMeters < rhs.walkToStopMeters
+            }
+            let lMin = lhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+            let rMin = rhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+            return lMin < rMin
+        }
+    }
+
+    private static func compareByFareThenTime(_ lhs: RadarCandidate, _ rhs: RadarCandidate, at now: Date) -> Bool {
+        switch (lhs.fare, rhs.fare) {
+        case let (lf?, rf?):
+            if abs(lf - rf) <= 0.5 {
+                return lhs.estimatedTotalMinutes(at: now) < rhs.estimatedTotalMinutes(at: now)
+            }
+            return lf < rf
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        case (nil, nil):
+            return lhs.estimatedTotalMinutes(at: now) < rhs.estimatedTotalMinutes(at: now)
+        }
+    }
+
     private func fetchPinnedCandidates(
         _ pinnedRoutes: [PinnedRoute],
         userPoint: GeoPoint?,
         destination: SavedDestination?,
         walkSpeed: Double,
+        sortMode: RouteSortMode,
         now: Date
     ) async -> [RadarCandidate] {
         guard !pinnedRoutes.isEmpty else { return [] }
@@ -422,6 +516,7 @@ final class RadarEngine {
                     // Case A: Auto-Relay at Transfer Stop (already arrived at Leg 2 boarding stop!)
                     if let leg2 = pinned.transferLeg, self.isAtTransferHub(pinned: pinned, userPoint: userPoint) {
                         let leg2Arrivals = await self.etaClient.fetchArrivals(for: leg2)
+                        let leg2Fare = self.indexStore.fareForStop(routeKey: leg2.routeKey, stopID: leg2.boardingStopID, at: now)
                         let walkToLeg2 = userPoint?.distanceMeters(to: leg2.boardingPoint) ?? 100.0
                         let targetPt = leg2.alightingPoint ?? destination?.coordinate
                         let rideMeters = targetPt.map { leg2.boardingPoint.distanceMeters(to: $0) } ?? 4000.0
@@ -447,7 +542,9 @@ final class RadarEngine {
                             transfer: nil,
                             isPinned: true,
                             isTransferRelay: true,
-                            walkSpeedMetersPerMinute: walkSpeed
+                            walkSpeedMetersPerMinute: walkSpeed,
+                            fare: leg2Fare,
+                            isEstimatedFare: false
                         )
                     }
 
@@ -457,6 +554,10 @@ final class RadarEngine {
                         async let leg2ArrivalsTask = self.etaClient.fetchArrivals(for: leg2)
                         let leg1Arrivals = await leg1ArrivalsTask
                         let leg2Arrivals = await leg2ArrivalsTask
+
+                        let leg1Fare = self.indexStore.fareForStop(routeKey: pinned.routeKey, stopID: pinned.boardingStopID, at: now)
+                        let leg2Fare = self.indexStore.fareForStop(routeKey: leg2.routeKey, stopID: leg2.boardingStopID, at: now)
+                        let combinedFare = Self.combineTransferFares(leg1Fare: leg1Fare, leg2Fare: leg2Fare)
 
                         let walkTo = userPoint?.distanceMeters(to: pinned.boardingPoint) ?? 1500.0
                         let leg1End = pinned.alightingPoint ?? leg2.boardingPoint
@@ -500,12 +601,15 @@ final class RadarEngine {
                             transfer: transferInfo,
                             isPinned: true,
                             isTransferRelay: false,
-                            walkSpeedMetersPerMinute: walkSpeed
+                            walkSpeedMetersPerMinute: walkSpeed,
+                            fare: combinedFare.fare,
+                            isEstimatedFare: combinedFare.isEstimated
                         )
                     }
 
                     // Case C: Direct Pinned Route
                     let arrivals = await self.etaClient.fetchArrivals(for: pinned)
+                    let directFare = self.indexStore.fareForStop(routeKey: pinned.routeKey, stopID: pinned.boardingStopID, at: now)
                     let walkTo = userPoint?.distanceMeters(to: pinned.boardingPoint) ?? 1500.0
                     let endPt = pinned.alightingPoint ?? destination?.coordinate
                     let rideDist = endPt.map { pinned.boardingPoint.distanceMeters(to: $0) } ?? 5000.0
@@ -537,7 +641,9 @@ final class RadarEngine {
                         transfer: nil,
                         isPinned: true,
                         isTransferRelay: false,
-                        walkSpeedMetersPerMinute: walkSpeed
+                        walkSpeedMetersPerMinute: walkSpeed,
+                        fare: directFare,
+                        isEstimatedFare: false
                     )
                 }
             }
@@ -548,18 +654,7 @@ final class RadarEngine {
             return list
         }
 
-        // Sort pinned routes: transfer relay first, then nearby, then soonest catchable ETA
-        return collected.sorted { lhs, rhs in
-            if lhs.isTransferRelay != rhs.isTransferRelay {
-                return lhs.isTransferRelay && !rhs.isTransferRelay
-            }
-            if abs(lhs.walkToStopMeters - rhs.walkToStopMeters) > 250 {
-                return lhs.walkToStopMeters < rhs.walkToStopMeters
-            }
-            let lMin = lhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
-            let rMin = rhs.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
-            return lMin < rMin
-        }
+        return Self.sortPinnedCandidates(collected, sortMode: sortMode, at: now)
     }
 
     private func estimateRideMinutes(match: DirectRouteMatch) -> Double {
