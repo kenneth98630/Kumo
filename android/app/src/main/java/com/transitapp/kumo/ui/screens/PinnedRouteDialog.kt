@@ -45,23 +45,40 @@ private enum class PinnedStep {
 fun PinnedRouteDialog(
     viewModel: RadarViewModel,
     tokens: ThemeTokens,
+    quickPinItem: NearbyRouteItem? = null,
     onDismiss: () -> Unit
 ) {
     val state by viewModel.uiState.collectAsState()
     val indexStore = viewModel.engine.indexStore
     val userLocation = state.snapshot?.userLocation ?: viewModel.engine.prefsStore.loadLastLocation()
 
-    var step by remember { mutableStateOf(if (state.pinnedRoutes.isEmpty()) PinnedStep.LEG1_ROUTE else PinnedStep.LIST) }
+    var step by remember {
+        mutableStateOf(
+            when {
+                quickPinItem != null -> PinnedStep.LEG1_ALIGHT
+                state.pinnedRoutes.isEmpty() -> PinnedStep.LEG1_ROUTE
+                else -> PinnedStep.LIST
+            }
+        )
+    }
     var editingID by remember { mutableStateOf<String?>(null) }
     var selectedDestID by remember { mutableStateOf(viewModel.activeDestinationResolution().first?.id) }
     var alwaysPin by remember { mutableStateOf(false) }
+    var createReverseRoute by remember { mutableStateOf(false) }
 
     var routeQuery by remember { mutableStateOf("") }
     var routeResults by remember { mutableStateOf(indexStore.searchRoutes("", 40)) }
-    var leg1Route by remember { mutableStateOf<BusRouteRecord?>(null) }
-    var leg1Stops by remember { mutableStateOf<List<RouteStopOption>>(emptyList()) }
+    var leg1Route by remember { mutableStateOf<BusRouteRecord?>(quickPinItem?.route) }
+    var leg1Stops by remember { mutableStateOf(quickPinItem?.let { indexStore.stopsForRoute(it.route) } ?: emptyList()) }
     var stopFilter by remember { mutableStateOf("") }
-    var leg1Board by remember { mutableStateOf<RouteStopOption?>(null) }
+    var leg1Board by remember {
+        mutableStateOf(
+            quickPinItem?.let { q ->
+                val stops = indexStore.stopsForRoute(q.route)
+                stops.firstOrNull { it.stop.id == q.boardingStop.id } ?: stops.firstOrNull()
+            }
+        )
+    }
     var leg1Alight by remember { mutableStateOf<RouteStopOption?>(null) }
 
     var leg2Query by remember { mutableStateOf("") }
@@ -221,6 +238,43 @@ fun PinnedRouteDialog(
             alwaysPin = alwaysPin
         )
         viewModel.upsertPinnedRoute(saved)
+
+        // Auto-generate reverse pinned route if requested & alighting stop is selected
+        if (createReverseRoute && !includeTransfer && leg1Alight != null) {
+            val revRoute = indexStore.findReverseRoute(r1.routeKey, r1.routeNo)
+            if (revRoute != null) {
+                val revStops = indexStore.stopsForRoute(revRoute)
+                val revBoard = revStops.minByOrNull { leg1Alight!!.stop.point.distanceMetersTo(it.stop.point) }
+                val revAlight = revBoard?.let { rb ->
+                    revStops.filter { it.seq > rb.seq }.minByOrNull { b1.stop.point.distanceMetersTo(it.stop.point) }
+                }
+                if (revBoard != null) {
+                    val revPinned = PinnedRoute(
+                        destinationID = null,
+                        routeKey = revRoute.routeKey,
+                        routeNo = revRoute.routeNo,
+                        operators = revRoute.operators,
+                        boundKMB = revRoute.boundKMB,
+                        boundCTB = revRoute.boundCTB,
+                        serviceType = revRoute.serviceType,
+                        boardingStopID = revBoard.stop.id,
+                        kmbBoardingStopID = revBoard.kmbStopID,
+                        ctbBoardingStopID = revBoard.ctbStopID,
+                        boardingStopName = revBoard.stop.nameZh,
+                        boardingLat = revBoard.stop.lat,
+                        boardingLng = revBoard.stop.lng,
+                        boardingStopSeq = revBoard.seq,
+                        alightingStopID = revAlight?.stop?.id,
+                        alightingStopName = revAlight?.stop?.nameZh ?: revRoute.destZh,
+                        alightingStopSeq = revAlight?.seq,
+                        alightingLat = revAlight?.stop?.lat,
+                        alightingLng = revAlight?.stop?.lng,
+                        alwaysPin = alwaysPin
+                    )
+                    viewModel.upsertPinnedRoute(revPinned)
+                }
+            }
+        }
         onDismiss()
     }
 
@@ -542,20 +596,39 @@ fun PinnedRouteDialog(
                                 }
                             }
                             item {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(tokens.cardSurface)
-                                        .border(1.dp, tokens.border, RoundedCornerShape(14.dp))
-                                        .padding(14.dp)
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("不限距離始終置頂", color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("開啟後即使距站超過 2km 仍顯示於頂部", color = tokens.textMuted, fontSize = 11.sp)
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(tokens.cardSurface)
+                                            .border(1.dp, tokens.border, RoundedCornerShape(14.dp))
+                                            .padding(14.dp)
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("不限距離始終置頂", color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("開啟後即使距站超過 2km 仍顯示於頂部", color = tokens.textMuted, fontSize = 11.sp)
+                                        }
+                                        Switch(checked = alwaysPin, onCheckedChange = { alwaysPin = it })
                                     }
-                                    Switch(checked = alwaysPin, onCheckedChange = { alwaysPin = it })
+                                    if (leg1Alight != null && editingID == null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(tokens.cardSurface)
+                                                .border(1.dp, tokens.border, RoundedCornerShape(14.dp))
+                                                .padding(14.dp)
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("同時生成回程常用線", color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                                Text("自動匹配相反方向路線與對應上下車站", color = tokens.textMuted, fontSize = 11.sp)
+                                            }
+                                            Switch(checked = createReverseRoute, onCheckedChange = { createReverseRoute = it })
+                                        }
+                                    }
                                 }
                             }
                         }

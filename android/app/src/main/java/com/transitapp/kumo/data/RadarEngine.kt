@@ -178,8 +178,9 @@ class RadarEngine(context: Context) {
             .sortedBy { userPoint.distanceMetersTo(it.boardingStop.point) + it.stopsBetween * 180.0 }
             .take(10)
 
+        val walkSpeed = prefs.walkingPace.metersPerMinute
         val (pinnedCands, radarCands) = coroutineScope {
-            val pJob = async { fetchPinnedCandidates(activePinned, userPoint, destination, now) }
+            val pJob = async { fetchPinnedCandidates(activePinned, userPoint, destination, now, walkSpeed) }
             val rJob = async {
                 val directJobs = shortlistedDirect.map { match ->
                     async {
@@ -200,7 +201,8 @@ class RadarEngine(context: Context) {
                                 match.route, match.boardingStop, match.alightingStop,
                                 match.stopsBetween, match.totalRouteStops
                             ),
-                            arrivals = arrivals
+                            arrivals = arrivals,
+                            walkSpeedMetersPerMin = walkSpeed
                         )
                     }
                 }
@@ -215,7 +217,7 @@ class RadarEngine(context: Context) {
                             tm.secondRoute, tm.transferBoardStop, tm.finalAlightStop,
                             tm.secondStopsBetween, tm.secondTotalRouteStops
                         )
-                        val tWalkMin = (tm.transferWalkMeters * AppConstants.DETOUR_MULTIPLIER) / AppConstants.WALKING_SPEED_METERS_PER_MIN
+                        val tWalkMin = (tm.transferWalkMeters * AppConstants.DETOUR_MULTIPLIER) / walkSpeed
                         RadarCandidate(
                             routeKey = tm.firstLeg.route.routeKey,
                             routeNo = tm.firstLeg.route.routeNo,
@@ -236,7 +238,8 @@ class RadarEngine(context: Context) {
                                 transferStopName = tm.transferAlightStop.nameZh,
                                 transferWalkMeters = tm.transferWalkMeters,
                                 secondStopsBetween = tm.secondStopsBetween
-                            )
+                            ),
+                            walkSpeedMetersPerMin = walkSpeed
                         )
                     }
                 }
@@ -288,7 +291,8 @@ class RadarEngine(context: Context) {
         pinnedRoutes: List<PinnedRoute>,
         userPoint: GeoPoint?,
         destination: SavedDestination?,
-        now: Long
+        now: Long,
+        walkSpeed: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN
     ): List<RadarCandidate> = coroutineScope {
         if (pinnedRoutes.isEmpty()) return@coroutineScope emptyList()
         val list = pinnedRoutes.map { pinned ->

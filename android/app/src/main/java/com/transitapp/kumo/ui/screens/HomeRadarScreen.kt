@@ -35,15 +35,23 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private enum class MainTab(val label: String) {
+    RADAR("雷達"),
+    NEARBY("附近")
+}
+
 @Composable
 fun HomeRadarScreen(viewModel: RadarViewModel) {
     val state by viewModel.uiState.collectAsState()
     val tokens = ThemeTokens.resolve(state.preferences.theme)
     val (activeDest, isAuto) = viewModel.activeDestinationResolution()
 
+    var activeTab by remember { mutableStateOf(MainTab.RADAR) }
+    var nearbyRefreshSignal by remember { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var showDestPicker by remember { mutableStateOf(false) }
     var showPinnedDialog by remember { mutableStateOf(false) }
+    var quickPinFromNearby by remember { mutableStateOf<com.transitapp.kumo.model.NearbyRouteItem?>(null) }
     var editingDestination by remember { mutableStateOf<SavedDestination?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -63,12 +71,27 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                     editingDestination = null
                     showDestPicker = true
                 },
-                onRefresh = { viewModel.refreshRadar() },
+                onRefresh = {
+                    if (activeTab == MainTab.RADAR) {
+                        viewModel.refreshRadar()
+                    } else {
+                        nearbyRefreshSignal++
+                    }
+                },
                 onToggleTheme = { viewModel.cycleThemeQuickly() },
                 onOpenSettings = { showSettings = true }
             )
 
-            when {
+            if (activeTab == MainTab.NEARBY) {
+                NearbyBusScreen(
+                    viewModel = viewModel,
+                    tokens = tokens,
+                    refreshSignal = nearbyRefreshSignal
+                ) { item ->
+                    quickPinFromNearby = item
+                    showPinnedDialog = true
+                }
+            } else when {
                 activeDest == null && state.snapshot?.candidates.isNullOrEmpty() -> {
                     EmptyStateView(
                         tokens = tokens,
@@ -98,7 +121,7 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                     val snap = state.snapshot!!
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item(key = "top_bar") {
@@ -207,7 +230,7 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
-                                    .padding(bottom = 32.dp)
+                                    .padding(bottom = 96.dp)
                                     .clip(CircleShape)
                                     .background(tokens.cardSurface)
                                     .border(1.dp, tokens.border, CircleShape)
@@ -219,6 +242,42 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Floating Bottom Segmented Pill (Radar / Nearby)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 14.dp)
+                .clip(CircleShape)
+                .background(tokens.cardSurface)
+                .border(1.dp, tokens.borderStrong, CircleShape)
+                .padding(4.dp)
+        ) {
+            MainTab.entries.forEach { tab ->
+                val selected = activeTab == tab
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) {
+                                if (tokens.isDark) androidx.compose.ui.graphics.Color(0xFFF2F3F5) else tokens.accentSky
+                            } else androidx.compose.ui.graphics.Color.Transparent
+                        )
+                        .clickable { activeTab = tab }
+                        .padding(horizontal = 24.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = if (selected) tokens.primaryButtonText else tokens.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -263,7 +322,11 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
         PinnedRouteDialog(
             viewModel = viewModel,
             tokens = tokens,
-            onDismiss = { showPinnedDialog = false }
+            quickPinItem = quickPinFromNearby,
+            onDismiss = {
+                quickPinFromNearby = null
+                showPinnedDialog = false
+            }
         )
     }
 }

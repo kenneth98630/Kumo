@@ -150,17 +150,68 @@ class BusETAClient(private val prefsStore: AppPrefsStore) {
     private fun parseIsoMillis(str: String): Long? =
         runCatching { OffsetDateTime.parse(str).toInstant().toEpochMilli() }.getOrNull()
 
+    /** Batch fetches all KMB arrivals at a single stop in 1 HTTP call (for Nearby tab). */
+    suspend fun fetchKMBStopBatch(stopID: String): Map<String, List<BusArrival>> = withContext(Dispatchers.IO) {
+        val url = "${AppConstants.KMB_STOP_ETA_BASE_URL}/$stopID"
+        val start = System.currentTimeMillis()
+        try {
+            val req = Request.Builder().url(url).header("User-Agent", AppConstants.USER_AGENT).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val latency = (System.currentTimeMillis() - start).toInt()
+                prefsStore.recordAPICall(
+                    APICallLogEntry(
+                        busOperator = "KMB",
+                        routeNo = "BATCH",
+                        stopID = stopID,
+                        statusCode = code,
+                        latencyMs = latency,
+                        errorMessage = if (code == 200) null else "HTTP $code"
+                    )
+                )
+                if (code != 200) return@withContext emptyMap()
+                val body = resp.body?.string() ?: return@withContext emptyMap()
+                val root = json.parseToJsonElement(body).jsonObject
+                val dataArr = root["data"] as? JsonArray ?: return@withContext emptyMap()
+                val nowMillis = System.currentTimeMillis()
+                val grouped = mutableMapOf<String, MutableList<BusArrival>>()
+                for (el in dataArr) {
+                    val obj = el as? JsonObject ?: continue
+                    val route = (obj["route"] as? JsonPrimitive)?.contentOrNull ?: continue
+                    val dir = (obj["dir"] as? JsonPrimitive)?.contentOrNull ?: ""
+                    val st = (obj["service_type"] as? JsonPrimitive)?.contentOrNull ?: "1"
+                    val etaStr = (obj["eta"] as? JsonPrimitive)?.contentOrNull
+                    if (etaStr.isNullOrBlank()) continue
+                    val etaMillis = parseIsoMillis(etaStr) ?: continue
+                    if (etaMillis - nowMillis < -60_000L) continue
+                    val rmk = (obj["rmk_tc"] as? JsonPrimitive)?.contentOrNull ?: ""
+                    val key = "$route|$dir|$st"
+                    grouped.getOrPut(key) { mutableListOf() }.add(
+                        BusArrival(BusOperator.KMB, etaMillis, rmk)
+                    )
+                }
+                grouped.mapValues { mergeAndDeduplicate(it.value) }
+            }
+        } catch (e: Exception) {
+            emptyMap()
+        }
+    }
+
+    suspend fun fetchCTBForNearby(stopID: String, routeNo: String, expectedBound: String?): List<BusArrival> =
+        mergeAndDeduplicate(fetchCTB(stopID, routeNo, expectedBound))
+
+    fun mergeArrivals(vararg lists: List<BusArrival>): List<BusArrival> =
+        mergeAndDeduplicate(lists.flatMap { it })
+
     private fun mergeAndDeduplicate(arrivals: List<BusArrival>): List<BusArrival> {
         val sorted = arrivals.sortedBy { it.etaEpochMillis }
         val deduped = mutableListOf<BusArrival>()
         for (item in sorted) {
-            val last = deduped.lastOrNull()
-            if (last != null &&
-                last.busOperator == item.busOperator &&
-                abs(last.etaEpochMillis - item.etaEpochMillis) < 35_000L
-            ) {
-                continue
+            val isDuplicate = deduped.any { existing ->
+                existing.busOperator == item.busOperator &&
+                    abs(existing.etaEpochMillis - item.etaEpochMillis) < 35_000L
             }
+            if (isDuplicate) continue
             deduped.add(item)
         }
         return deduped.take(6)

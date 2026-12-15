@@ -281,6 +281,77 @@ class BusIndexStore(
         return IndexMetadata(version, stopCount, routeCount)
     }
 
+    // MARK: - Nearby Full-Route Query & Reverse Route Lookup (v0.6.1)
+    fun findNearbyRoutes(around: GeoPoint, radiusMeters: Double): List<NearbyRouteItem> {
+        if (!hasLocalIndex) return emptyList()
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val nearby = queryNearbyStops(db, around, radiusMeters)
+            if (nearby.isEmpty()) return@use emptyList()
+            val stopMap = nearby.associateBy { it.id }
+            val idsSql = nearby.joinToString(",") { "'${it.id.replace("'", "''")}'" }
+
+            data class CandidateRow(val route: BusRouteRecord, val stop: BusStopRecord, val dist: Double)
+            val bestByKey = mutableMapOf<String, CandidateRow>()
+            val kmbByKey = mutableMapOf<String, String>()
+            val ctbByKey = mutableMapOf<String, String>()
+
+            db.rawQuery(
+                """
+                SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                       r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+                       rs.co, rs.stop_id, rs.seq,
+                       (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+                FROM route_stops rs
+                JOIN routes r ON r.route_key = rs.route_key
+                WHERE rs.stop_id IN ($idsSql)
+                """.trimIndent(),
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val seq = c.getInt(11)
+                    val total = max(2, c.getInt(12))
+                    if (seq >= total) continue
+                    val sid = c.getString(10)
+                    val stop = stopMap[sid] ?: continue
+                    val dist = around.distanceMetersTo(stop.point)
+                    val rKey = c.getString(0)
+                    val coStr = c.getString(9)
+                    if (coStr == "kmb") kmbByKey[rKey] = sid
+                    if (coStr == "ctb") ctbByKey[rKey] = sid
+                    val ex = bestByKey[rKey]
+                    if (ex != null && ex.dist <= dist) continue
+                    bestByKey[rKey] = CandidateRow(parseRoute(c), stop, dist)
+                }
+            }
+
+            bestByKey.values.map { row ->
+                NearbyRouteItem(
+                    route = row.route,
+                    boardingStop = row.stop,
+                    kmbStopID = kmbByKey[row.route.routeKey],
+                    ctbStopID = ctbByKey[row.route.routeKey],
+                    distanceMeters = row.dist
+                )
+            }.sortedWith(
+                compareBy<NearbyRouteItem> { (it.distanceMeters / 30.0).toInt() }
+                    .thenBy { it.route.routeNo.length }
+                    .thenBy { it.route.routeNo }
+            )
+        }
+    }
+
+    fun findReverseRoute(routeKey: String, routeNo: String): BusRouteRecord? {
+        if (!hasLocalIndex) return null
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            db.rawQuery(
+                "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE route_no = ? AND route_key != ? ORDER BY service_type LIMIT 1",
+                arrayOf(routeNo, routeKey)
+            ).use { c ->
+                if (c.moveToFirst()) parseRoute(c) else null
+            }
+        }
+    }
+
     // MARK: - Route / Stop Search for Pinned Routes
     fun routeRecord(routeKey: String): BusRouteRecord? {
         if (!hasLocalIndex) return null

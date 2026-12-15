@@ -204,6 +204,35 @@ fun SettingsDialog(
 
                     HorizontalDivider(color = tokens.border)
 
+                    Text("步行速度（影響趕車判定）", color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(CircleShape)
+                            .background(tokens.controlSurface)
+                            .padding(4.dp)
+                    ) {
+                        com.transitapp.kumo.model.WalkingPace.entries.forEach { pace ->
+                            val selected = state.preferences.walkingPace == pace
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .background(if (selected) (if (tokens.isDark) Color(0xFFF2F3F5) else tokens.accentSky) else Color.Transparent)
+                                    .clickable {
+                                        viewModel.updatePreferences({ it.copy(walkingPace = pace) }, triggerRefresh = true)
+                                    }
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Text(pace.displayName, color = if (selected) tokens.primaryButtonText else tokens.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = tokens.border)
+
                     Text("排序邏輯", color = tokens.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         listOf(SortStrategy.FASTEST_HOME to "最快到家", SortStrategy.SOONEST_BUS to "最快來車").forEach { (st, label) ->

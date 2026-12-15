@@ -185,9 +185,10 @@ private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, n
         Spacer(GlanceModifier.height(6.dp))
 
         if (top != null) {
-            val (_, catchable) = top.splitArrivals(nowMillis)
+            val (missed, catchable) = top.splitArrivals(nowMillis)
             val primary = catchable.firstOrNull()
             val secondary = catchable.drop(1).firstOrNull()
+            val missedFirst = missed.firstOrNull()
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WidgetRoutePill(top.routeNo, top.operatorKind, colors)
@@ -220,6 +221,7 @@ private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, n
                 maxLines = 1
             )
             val sub = when {
+                missedFirst != null -> "錯過${missedFirst.minutesFrom(nowMillis)}分 · 步行${top.walkToStopMinutes}分"
                 top.isFarPinned -> String.format(Locale.US, "距站 %.1f km", top.walkToStopMeters / 1000.0)
                 top.transfer != null -> "轉 ${top.transfer.secondRouteNo} · 步行${top.walkToStopMinutes}分"
                 else -> "步行約 ${top.walkToStopMinutes} 分"
@@ -347,9 +349,10 @@ private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, 
             Spacer(GlanceModifier.defaultWeight())
         } else {
             candidates.forEachIndexed { idx, c ->
-                val (_, catchable) = c.splitArrivals(nowMillis)
+                val (missed, catchable) = c.splitArrivals(nowMillis)
                 val p1 = catchable.firstOrNull()
                 val p2 = catchable.drop(1).firstOrNull()
+                val missedFirst = missed.firstOrNull()
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -371,6 +374,7 @@ private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, 
                         )
                         val sub = when {
                             c.isTransferRelay -> "轉乘續程 · 步行${c.walkToStopMinutes}分"
+                            missedFirst != null -> "錯過${missedFirst.minutesFrom(nowMillis)}分 · 步行${c.walkToStopMinutes}分"
                             c.isFarPinned && c.transfer != null -> String.format(Locale.US, "轉 %s · 距站 %.1fkm", c.transfer.secondRouteNo, c.walkToStopMeters / 1000.0)
                             c.isFarPinned -> String.format(Locale.US, "常用 · 距站 %.1fkm", c.walkToStopMeters / 1000.0)
                             c.transfer != null -> "轉 ${c.transfer.secondRouteNo} (${c.transfer.transferStopName})"

@@ -87,9 +87,29 @@ enum class SortStrategy {
 }
 
 @Serializable
+enum class WalkingPace {
+    SLOW, NORMAL, FAST;
+
+    val metersPerMinute: Double
+        get() = when (this) {
+            SLOW -> 65.0
+            NORMAL -> 75.0
+            FAST -> 90.0
+        }
+
+    val displayName: String
+        get() = when (this) {
+            SLOW -> "慢走"
+            NORMAL -> "正常"
+            FAST -> "快步"
+        }
+}
+
+@Serializable
 data class UserPreferences(
     val theme: AppThemePreference = AppThemePreference.SYSTEM,
     val walkRadiusMeters: Double = AppConstants.DEFAULT_WALK_RADIUS_METERS,
+    val walkingPace: WalkingPace = WalkingPace.NORMAL,
     val autoSwitchByTime: Boolean = true,
     val homeSwitchHour: Int = 17,
     val blockedRoutes: List<String> = emptyList(),
@@ -239,7 +259,8 @@ data class RadarCandidate(
     val arrivals: List<BusArrival>,
     val transfer: TransferLegInfo? = null,
     val isPinned: Boolean = false,
-    val isTransferRelay: Boolean = false
+    val isTransferRelay: Boolean = false,
+    val walkSpeedMetersPerMin: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN
 ) {
     val uniqueId: String
         get() = if (transfer != null) {
@@ -252,10 +273,10 @@ data class RadarCandidate(
         get() = isPinned && !isTransferRelay && walkToStopMeters > 1000.0
 
     val walkToStopMinutes: Int
-        get() = max(1, ceil((walkToStopMeters * AppConstants.DETOUR_MULTIPLIER) / AppConstants.WALKING_SPEED_METERS_PER_MIN).toInt())
+        get() = max(1, ceil((walkToStopMeters * AppConstants.DETOUR_MULTIPLIER) / max(40.0, walkSpeedMetersPerMin)).toInt())
 
     val walkFromStopMinutes: Int
-        get() = max(1, ceil((walkFromStopMeters * AppConstants.DETOUR_MULTIPLIER) / AppConstants.WALKING_SPEED_METERS_PER_MIN).toInt())
+        get() = max(1, ceil((walkFromStopMeters * AppConstants.DETOUR_MULTIPLIER) / max(40.0, walkSpeedMetersPerMin)).toInt())
 
     fun splitArrivals(nowMillis: Long): Pair<List<BusArrival>, List<BusArrival>> {
         if (isFarPinned) return emptyList<BusArrival>() to arrivals
@@ -315,3 +336,30 @@ data class TransferRouteSuggestion(
     val distanceFromTransferMeters: Double,
     val reachesDestination: Boolean
 )
+
+data class NearbyRouteItem(
+    val route: BusRouteRecord,
+    val boardingStop: BusStopRecord,
+    val kmbStopID: String?,
+    val ctbStopID: String?,
+    val distanceMeters: Double
+) {
+    val id: String get() = "${route.routeKey}-${boardingStop.id}"
+}
+
+data class NearbyRouteRow(
+    val item: NearbyRouteItem,
+    val arrivals: List<BusArrival>,
+    val etaLoaded: Boolean,
+    val walkSpeedMetersPerMin: Double
+) {
+    val walkMinutes: Int
+        get() = max(1, ceil((item.distanceMeters * AppConstants.DETOUR_MULTIPLIER) / max(40.0, walkSpeedMetersPerMin)).toInt())
+
+    fun splitArrivals(nowMillis: Long): Pair<List<BusArrival>, List<BusArrival>> {
+        val w = walkMinutes
+        val missed = arrivals.filter { it.minutesFrom(nowMillis) < w }
+        val catchable = arrivals.filter { it.minutesFrom(nowMillis) >= w }
+        return missed to catchable
+    }
+}
