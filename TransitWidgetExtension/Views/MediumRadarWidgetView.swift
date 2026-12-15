@@ -115,12 +115,9 @@ struct MediumRadarWidgetView: View {
                 }
 
                 if let missed = missedFirst {
-                    let missedSubtitle: String
-                    if let transfer = candidate.transfer {
-                        missedSubtitle = "前\(missed.minutesFrom(entry.date))分趕不上 · 轉 \(transfer.secondRouteNo)"
-                    } else {
-                        missedSubtitle = "前\(missed.minutesFrom(entry.date))分趕不上 · 步行 \(candidate.walkToStopMinutes) 分"
-                    }
+                    let missedSubtitle = candidate.transfer.map {
+                        "前\(missed.minutesFrom(entry.date))分趕不上 · 轉 \($0.secondRouteNo)"
+                    } ?? "前\(missed.minutesFrom(entry.date))分趕不上 · 步行 \(candidate.walkToStopMinutes) 分"
                     Text(missedSubtitle)
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .monospacedDigit()
