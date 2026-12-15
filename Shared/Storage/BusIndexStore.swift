@@ -336,10 +336,14 @@ final class BusIndexStore {
             PRIMARY KEY (route_key, co, seq)
         );
         CREATE INDEX idx_stops_lat_lng ON stops(lat, lng);
+        CREATE INDEX idx_routes_no ON routes(route_no COLLATE NOCASE);
         CREATE INDEX idx_route_stops_stop ON route_stops(stop_id);
         CREATE INDEX idx_route_stops_route ON route_stops(route_key, co);
+        CREATE INDEX idx_route_stops_route_seq ON route_stops(route_key, co, seq);
         """
-        sqlite3_exec(db, schemaSQL, nil, nil, nil)
+        guard sqlite3_exec(db, schemaSQL, nil, nil, nil) == SQLITE_OK else {
+            throw BusIndexError.databaseOpenFailed
+        }
         sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
 
         var usedStopIDs = Set<String>()
@@ -347,16 +351,20 @@ final class BusIndexStore {
 
         var insertRouteStmt: OpaquePointer?
         var insertRouteStopStmt: OpaquePointer?
-        sqlite3_prepare_v2(
+        guard sqlite3_prepare_v2(
             db,
             "INSERT OR REPLACE INTO routes VALUES (?,?,?,?,?,?,?,?,?)",
             -1, &insertRouteStmt, nil
-        )
+        ) == SQLITE_OK,
         sqlite3_prepare_v2(
             db,
             "INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?)",
             -1, &insertRouteStopStmt, nil
-        )
+        ) == SQLITE_OK else {
+            sqlite3_finalize(insertRouteStmt)
+            sqlite3_finalize(insertRouteStopStmt)
+            throw BusIndexError.databaseOpenFailed
+        }
 
         for (routeKey, item) in payload.routeList {
             let supportedCos = item.co.filter { $0 == "kmb" || $0 == "ctb" }
@@ -447,6 +455,9 @@ final class BusIndexStore {
         sqlite3_finalize(insertMetaStmt)
 
         sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+        // Switch back to DELETE journal mode and VACUUM so zero -wal / -shm files remain
+        sqlite3_exec(db, "PRAGMA journal_mode = DELETE;", nil, nil, nil)
+        sqlite3_exec(db, "VACUUM;", nil, nil, nil)
         sqlite3_close(db)
         db = nil
 
@@ -1319,9 +1330,24 @@ final class BusIndexStore {
 
         guard !leg1ByRouteCo.isEmpty, !leg2ByRouteCo.isEmpty else { return [] }
 
-        // Deduplicate per routeKey (prefer primary operator) to keep query lean
-        let leg1List = Array(Dictionary(leg1ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 }).values)
-        let leg2List = Array(Dictionary(leg2ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 }).values)
+        // Deduplicate per routeKey (prefer primary operator) and cap candidate count to strictly protect WidgetKit 30MB RAM budget
+        #if WIDGET_EXTENSION
+        let maxLegCandidates = 20
+        #else
+        let maxLegCandidates = 35
+        #endif
+        let leg1List = Array(
+            Dictionary(leg1ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 })
+                .values
+                .sorted { $0.walkMeters < $1.walkMeters }
+                .prefix(maxLegCandidates)
+        )
+        let leg2List = Array(
+            Dictionary(leg2ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 })
+                .values
+                .sorted { $0.walkMeters < $1.walkMeters }
+                .prefix(maxLegCandidates)
+        )
 
         // 3. Build 200m spatial grid of Leg 2 upstream stops (seq < alightSeq)
         struct GridKey: Hashable { let gx: Int; let gy: Int }

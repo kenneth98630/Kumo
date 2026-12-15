@@ -16,9 +16,16 @@ struct HomeRadarView: View {
     @State private var showSettings = false
     @State private var showDestinationPicker = false
     @State private var showPinnedRoutes = false
+    @State private var pendingAfterSettings: PendingSheetAction? = nil
     @State private var quickPinFromNearby: NearbyRouteItem? = nil
     @State private var editingDestination: SavedDestination? = nil
     @State private var syncCodeCopied: Bool = false
+
+    private enum PendingSheetAction {
+        case addDestination
+        case editDestination(SavedDestination)
+        case managePinnedRoutes
+    }
 
     private var tokens: ThemeTokens {
         ThemeTokens.resolve(preference: viewModel.preferences.theme, systemScheme: systemScheme)
@@ -77,29 +84,34 @@ struct HomeRadarView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: tokens.isDark)
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            guard let pending = pendingAfterSettings else { return }
+            pendingAfterSettings = nil
+            switch pending {
+            case .addDestination:
+                editingDestination = nil
+                showDestinationPicker = true
+            case .editDestination(let dest):
+                editingDestination = dest
+                showDestinationPicker = true
+            case .managePinnedRoutes:
+                showPinnedRoutes = true
+            }
+        }) {
             SettingsSheet(
                 viewModel: viewModel,
                 tokens: tokens,
                 onAddDestination: {
+                    pendingAfterSettings = .addDestination
                     showSettings = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        editingDestination = nil
-                        showDestinationPicker = true
-                    }
                 },
                 onEditDestination: { dest in
+                    pendingAfterSettings = .editDestination(dest)
                     showSettings = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        editingDestination = dest
-                        showDestinationPicker = true
-                    }
                 },
                 onManagePinnedRoutes: {
+                    pendingAfterSettings = .managePinnedRoutes
                     showSettings = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        showPinnedRoutes = true
-                    }
                 }
             )
             .presentationDetents([.large])
@@ -172,12 +184,6 @@ struct HomeRadarView: View {
                                 .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
-                        } else if let banner = snapshot.statusMessage {
-                            Text(banner)
-                                .font(.system(.caption, design: .rounded, weight: .medium))
-                                .foregroundStyle(tokens.textSecondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
                         }
                         Spacer(minLength: 8)
                         Button {
@@ -197,6 +203,15 @@ struct HomeRadarView: View {
                             .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    if let banner = snapshot.statusMessage {
+                        Text(banner)
+                            .font(.system(.caption, design: .rounded, weight: .medium))
+                            .foregroundStyle(tokens.statusWarning)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -272,7 +287,7 @@ struct HomeRadarView: View {
                             .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .padding(.bottom, 32)
+                    .padding(.bottom, 84)
                 }
             }
         }

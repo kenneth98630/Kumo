@@ -55,6 +55,12 @@ struct DebugDiagnosticsView: View {
                             diagRow(label: "SQLite 站點總數", value: "\(diagnostics.sqliteStopCount)")
                             diagRow(label: "SQLite 路線總數", value: "\(diagnostics.sqliteRouteCount)")
                             diagRow(label: "索引版本", value: diagnostics.indexVersion)
+                            diagRow(label: "SQLite 來源", value: BusIndexStore.shared.activeDatabaseSourceDescription)
+                            if let code = AppGroupStore.shared.generateSyncCode() {
+                                let hashPrefix = String(WidgetSyncCode.sha256Hex(code).prefix(8))
+                                diagRow(label: "KUMO1 配置碼", value: "\(code.count) 字元 · #\(hashPrefix)")
+                            }
+                            diagRow(label: "定位授權狀態", value: DiagnosticsSnapshot.locationAuthDescription)
                         }
 
                         // GPS Diagnostics

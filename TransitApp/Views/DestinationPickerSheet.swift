@@ -42,7 +42,7 @@ struct DestinationPickerSheet: View {
         let defaultCoord = existing?.coordinate.clCoordinate
             ?? CLLocationCoordinate2D(latitude: 22.3027, longitude: 114.1772)
         _name = State(initialValue: existing?.name ?? (isFirstDestination ? "家" : "公司"))
-        _selectedIcon = State(initialValue: existing?.icon ?? (isFirstDestination ? "house.fill" : "building.2.fill"))
+        _selectedIcon = State(initialValue: existing?.icon ?? (isFirstDestination ? "house.fill" : "briefcase.fill"))
         _isHome = State(initialValue: existing?.isHome ?? isFirstDestination)
         _selectedCoordinate = State(initialValue: defaultCoord)
         _addressNote = State(initialValue: existing?.addressNote ?? "")

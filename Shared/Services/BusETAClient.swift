@@ -326,13 +326,23 @@ final class BusETAClient {
         return Array(deduped.prefix(6))
     }
 
+    private static let isoLock = NSLock()
+    private static let isoWithFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     private static func parseISO8601(_ str: String) -> Date? {
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: str) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: str)
+        isoLock.lock()
+        defer { isoLock.unlock() }
+        if let d = isoWithFractional.date(from: str) { return d }
+        return isoStandard.date(from: str)
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 
 struct APICallLogEntry: Codable, Identifiable, Equatable {
     let id: UUID
@@ -96,6 +97,12 @@ struct DiagnosticsSnapshot: Codable, Equatable {
         lines.append("已存目的地數量: \(savedDestinationCount)")
         lines.append("最後寫入來源: \(appGroupLastWriteBy) @ \(appGroupLastWriteAt.map { df.string(from: $0) } ?? "-")")
         lines.append("SQLite 索引: 版本 \(indexVersion) | 站點數 \(sqliteStopCount) | 路線數 \(sqliteRouteCount)")
+        lines.append("SQLite 來源: \(BusIndexStore.shared.activeDatabaseSourceDescription)")
+        if let code = AppGroupStore.shared.generateSyncCode() {
+            let hashPrefix = String(WidgetSyncCode.sha256Hex(code).prefix(8))
+            lines.append("KUMO1 配置碼: \(code.count) 字元 (SHA256: \(hashPrefix))")
+        }
+        lines.append("定位授權狀態: \(Self.locationAuthDescription)")
         if let lat = lastLatitude, let lng = lastLongitude {
             lines.append(String(format: "最新定位: %.5f, %.5f (精度 ±%.0fm, 耗時 %dms, 快取降級: %@)",
                                 lat, lng, lastAccuracyMeters ?? -1, lastLocationLatencyMs ?? -1,
@@ -114,5 +121,16 @@ struct DiagnosticsSnapshot: Codable, Equatable {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    static var locationAuthDescription: String {
+        switch CLLocationManager().authorizationStatus {
+        case .authorizedAlways: return "永遠允許 (Always)"
+        case .authorizedWhenInUse: return "使用期間 (WhenInUse)"
+        case .denied: return "已拒絕 (Denied)"
+        case .restricted: return "受限制 (Restricted)"
+        case .notDetermined: return "尚未詢問 (NotDetermined)"
+        @unknown default: return "未知"
+        }
     }
 }

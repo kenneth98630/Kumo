@@ -68,6 +68,13 @@ struct SettingsSheet: View {
                                         .frame(maxWidth: .infinity)
                                     }
                                     .buttonStyle(RadarPrimaryButtonStyle(tokens: tokens))
+
+                                    if let previewCode = AppGroupStore.shared.generateSyncCode(), previewCode.count > 2400 {
+                                        Text("提示：目前配置碼長度 \(previewCode.count) 字元偏長，建議精簡部分不常用路線以確保小組件貼上流暢。")
+                                            .font(.system(.caption2, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(tokens.statusWarning)
+                                    }
                                 }
                             }
                         }

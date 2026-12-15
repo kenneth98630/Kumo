@@ -161,8 +161,10 @@ def build_sqlite(payload: dict, out_path: Path) -> None:
     cur.executescript(
         """
         CREATE INDEX idx_stops_lat_lng ON stops(lat, lng);
+        CREATE INDEX idx_routes_no ON routes(route_no COLLATE NOCASE);
         CREATE INDEX idx_route_stops_stop ON route_stops(stop_id);
         CREATE INDEX idx_route_stops_route ON route_stops(route_key, co);
+        CREATE INDEX idx_route_stops_route_seq ON route_stops(route_key, co, seq);
         """
     )
     con.commit()

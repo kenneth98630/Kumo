@@ -68,7 +68,27 @@ struct NearbyBusView: View {
                     .background(Capsule().fill(tokens.cardSurface))
                     .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
 
-                    Spacer()
+                    Spacer(minLength: 4)
+
+                    // Night-friendly filter toggle ("僅看有車")
+                    Button {
+                        nearbyVM.hideNoService.toggle()
+                    } label: {
+                        Text("僅有車")
+                            .font(.system(.caption2, design: .rounded, weight: .semibold))
+                            .foregroundStyle(nearbyVM.hideNoService ? tokens.primaryButtonText : tokens.textMuted)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule().fill(
+                                    nearbyVM.hideNoService
+                                        ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                                        : tokens.cardSurface
+                                )
+                            )
+                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: nearbyVM.hideNoService ? 0 : 1))
+                    }
+                    .buttonStyle(.plain)
 
                     // Radius Selector
                     HStack(spacing: 4) {
@@ -130,37 +150,39 @@ struct NearbyBusView: View {
                 }
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
-                        if nearbyVM.viewMode == .byRoute {
-                            ForEach(nearbyVM.filteredRows) { row in
-                                nearbyRouteCard(row)
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        LazyVStack(spacing: 12) {
+                            if nearbyVM.viewMode == .byRoute {
+                                ForEach(nearbyVM.filteredRows) { row in
+                                    nearbyRouteCard(row, now: context.date)
+                                }
+                            } else {
+                                ForEach(nearbyVM.stopGroups) { group in
+                                    nearbyStopCard(group, now: context.date)
+                                }
                             }
-                        } else {
-                            ForEach(nearbyVM.stopGroups) { group in
-                                nearbyStopCard(group)
-                            }
-                        }
 
-                        if nearbyVM.hasMoreUnloadedCTB {
-                            Button {
-                                Task { await nearbyVM.loadMoreCTB() }
-                            } label: {
-                                Text("載入更多城巴即時班次")
-                                    .font(.system(.caption, design: .rounded, weight: .semibold))
-                                    .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 9)
-                                    .background(Capsule().fill(tokens.cardSurface))
-                                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                            if nearbyVM.hasMoreUnloadedCTB {
+                                Button {
+                                    Task { await nearbyVM.loadMoreCTB() }
+                                } label: {
+                                    Text("載入更多城巴即時班次")
+                                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                                        .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 9)
+                                        .background(Capsule().fill(tokens.cardSurface))
+                                        .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 4)
                             }
-                            .buttonStyle(.plain)
-                            .padding(.top, 4)
-                        }
 
-                        Color.clear.frame(height: 84) // Space for floating bottom pill
+                            Color.clear.frame(height: 84) // Space for floating bottom pill
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.top, 4)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 4)
                 }
                 .refreshable {
                     await nearbyVM.loadIfNeeded(force: true)
@@ -172,8 +194,7 @@ struct NearbyBusView: View {
         }
     }
 
-    private func nearbyRouteCard(_ row: NearbyRouteRow) -> some View {
-        let now = Date()
+    private func nearbyRouteCard(_ row: NearbyRouteRow, now: Date) -> some View {
         let disp = row.displayArrivals(at: now)
         let isExpanded = expandedRowID == row.id
 
@@ -312,8 +333,7 @@ struct NearbyBusView: View {
         .shadow(color: tokens.shadowColor.opacity(0.35), radius: 8, x: 0, y: 4)
     }
 
-    private func nearbyStopCard(_ group: NearbyStopGroup) -> some View {
-        let now = Date()
+    private func nearbyStopCard(_ group: NearbyStopGroup, now: Date) -> some View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(group.stop.nameZh)

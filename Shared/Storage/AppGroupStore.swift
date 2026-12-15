@@ -37,6 +37,8 @@ final class AppGroupStore {
         static let diagnostics = "kumo_diagnostics.json"
     }
 
+    private let ioLock = NSRecursiveLock()
+
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
@@ -139,7 +141,10 @@ final class AppGroupStore {
         prefs.blockedRoutes = payload.b
         prefs.walkingPace = payload.w ?? .normal
         prefs.activeDestinationID = payload.a ?? payload.d.first?.id
-        prefs.autoSwitchByTime = false
+        prefs.autoSwitchByTime = payload.asw ?? false
+        if let switchHour = payload.sh {
+            prefs.homeSwitchHour = switchHour
+        }
         savePreferences(prefs, source: "SyncCode")
 
         defaults.set(hash, forKey: Keys.lastSyncCodeHash)
@@ -279,6 +284,8 @@ final class AppGroupStore {
 
     // MARK: - Preferences
     func loadPreferences() -> UserPreferences {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         guard let data = readSharedData(fileName: Files.preferences, defaultsKey: Keys.preferences),
               let prefs = try? decoder.decode(UserPreferences.self, from: data) else {
             return UserPreferences()
@@ -287,6 +294,8 @@ final class AppGroupStore {
     }
 
     func savePreferences(_ prefs: UserPreferences, source: String = "MainApp") {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         if let data = try? encoder.encode(prefs) {
             writeSharedData(data, fileName: Files.preferences, defaultsKey: Keys.preferences)
             touchDiagnosticsWrite(source: source)
@@ -295,6 +304,8 @@ final class AppGroupStore {
 
     // MARK: - Destinations
     func loadDestinations() -> [SavedDestination] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         guard let data = readSharedData(fileName: Files.destinations, defaultsKey: Keys.destinations),
               let list = try? decoder.decode([SavedDestination].self, from: data) else {
             return []
@@ -303,6 +314,8 @@ final class AppGroupStore {
     }
 
     func saveDestinations(_ list: [SavedDestination], source: String = "MainApp") {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         if let data = try? encoder.encode(list) {
             writeSharedData(data, fileName: Files.destinations, defaultsKey: Keys.destinations)
             touchDiagnosticsWrite(source: source)
@@ -311,6 +324,8 @@ final class AppGroupStore {
 
     // MARK: - Pinned Routes
     func loadPinnedRoutes() -> [PinnedRoute] {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         guard let data = readSharedData(fileName: Files.pinnedRoutes, defaultsKey: Keys.pinnedRoutes),
               let list = try? decoder.decode([PinnedRoute].self, from: data) else {
             return []
@@ -319,6 +334,8 @@ final class AppGroupStore {
     }
 
     func savePinnedRoutes(_ list: [PinnedRoute], source: String = "MainApp") {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         if let data = try? encoder.encode(list) {
             writeSharedData(data, fileName: Files.pinnedRoutes, defaultsKey: Keys.pinnedRoutes)
             touchDiagnosticsWrite(source: source)
@@ -374,6 +391,8 @@ final class AppGroupStore {
 
     // MARK: - Cached Radar Snapshot
     func loadSnapshot() -> RadarSnapshot? {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         guard let data = readSharedData(fileName: Files.snapshot, defaultsKey: Keys.snapshot),
               let snap = try? decoder.decode(RadarSnapshot.self, from: data) else {
             return nil
@@ -382,6 +401,8 @@ final class AppGroupStore {
     }
 
     func saveSnapshot(_ snapshot: RadarSnapshot, source: String) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         if let data = try? encoder.encode(snapshot) {
             writeSharedData(data, fileName: Files.snapshot, defaultsKey: Keys.snapshot)
             touchDiagnosticsWrite(source: source)
@@ -390,6 +411,8 @@ final class AppGroupStore {
 
     // MARK: - Last Known Location
     func loadLastLocation() -> GeoPoint? {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         guard let data = readSharedData(fileName: Files.lastLocation, defaultsKey: Keys.lastLocation),
               let pt = try? decoder.decode(GeoPoint.self, from: data) else {
             return nil
@@ -398,6 +421,8 @@ final class AppGroupStore {
     }
 
     func saveLastLocation(_ point: GeoPoint) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         if let data = try? encoder.encode(point) {
             writeSharedData(data, fileName: Files.lastLocation, defaultsKey: Keys.lastLocation)
         }
@@ -405,6 +430,8 @@ final class AppGroupStore {
 
     // MARK: - Diagnostics
     func loadDiagnostics() -> DiagnosticsSnapshot {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         var diag: DiagnosticsSnapshot
         if let data = readSharedData(fileName: Files.diagnostics, defaultsKey: Keys.diagnostics),
            let decoded = try? decoder.decode(DiagnosticsSnapshot.self, from: data) {
@@ -417,10 +444,17 @@ final class AppGroupStore {
         diag.bundleIdentifier = bundleIdentifier
         diag.provisionedAppGroups = provisionedAppGroups
         diag.savedDestinationCount = loadDestinations().count
+        if diag.sqliteStopCount == 0, let meta = BusIndexStore.shared.readMetadata() {
+            diag.sqliteStopCount = meta.stopCount
+            diag.sqliteRouteCount = meta.routeCount
+            diag.indexVersion = meta.version
+        }
         return diag
     }
 
     func saveDiagnostics(_ diag: DiagnosticsSnapshot) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         var copy = diag
         copy.appGroupAccessible = isAppGroupAvailable
         copy.resolvedAppGroupID = resolvedAppGroupID
@@ -432,6 +466,8 @@ final class AppGroupStore {
     }
 
     private func touchDiagnosticsWrite(source: String) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         var diag = loadDiagnostics()
         diag.appGroupLastWriteBy = source
         diag.appGroupLastWriteAt = Date()

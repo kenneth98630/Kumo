@@ -22,6 +22,8 @@ struct PinnedRouteSheet: View {
     @State private var selectedDestID: UUID?
     @State private var alwaysPin: Bool = false
     @State private var autoCreateReverse: Bool = true
+    @State private var cachedDirectReverse: PinnedRoute? = nil
+    @State private var cachedTransferReverse: PinnedRoute? = nil
 
     // Leg 1 state
     @State private var routeQuery: String = ""
@@ -95,6 +97,7 @@ struct PinnedRouteSheet: View {
                 leg1Stops = BusIndexStore.shared.stopsForRoute(quick.route)
                 leg1Board = leg1Stops.first(where: { $0.stop.id == quick.boardingStop.id }) ?? leg1Stops.first
                 preselectBestLeg1AlightIfNeeded()
+                refreshReversePreview(includeTransfer: false)
                 step = .pickLeg1Alighting
             } else if step == .pickLeg1Route {
                 loadLeg1Routes()
@@ -386,6 +389,7 @@ struct PinnedRouteSheet: View {
                 Button {
                     stopFilter = ""
                     preselectBestLeg1AlightIfNeeded()
+                    refreshReversePreview(includeTransfer: false)
                     step = .pickLeg1Alighting
                 } label: {
                     Text("下一步：選擇下車站 / 轉車站")
@@ -437,13 +441,14 @@ struct PinnedRouteSheet: View {
                                 distanceText: distanceLabel(from: boundDestinationPoint, to: opt.stop.point, prefix: "距目的地 ")
                             ) {
                                 leg1Alight = (leg1Alight?.id == opt.id) ? nil : opt
+                                refreshReversePreview(includeTransfer: false)
                             }
                         }
                     }
 
                     alwaysPinCard
 
-                    if editingPinnedID == nil, let revPreview = computeReversePreview(includeTransfer: false) {
+                    if editingPinnedID == nil, let revPreview = cachedDirectReverse {
                         reversePreviewCard(revPreview)
                     }
                 }
@@ -581,6 +586,7 @@ struct PinnedRouteSheet: View {
                                     if let curA = leg2Alight, curA.seq <= opt.seq {
                                         leg2Alight = nil
                                     }
+                                    refreshReversePreview(includeTransfer: true)
                                 }
                             }
                         } label: {
@@ -625,6 +631,7 @@ struct PinnedRouteSheet: View {
                                     distanceText: distanceLabel(from: boundDestinationPoint, to: opt.stop.point, prefix: "距目的地 ")
                                 ) {
                                     leg2Alight = (leg2Alight?.id == opt.id) ? nil : opt
+                                    refreshReversePreview(includeTransfer: true)
                                 }
                             }
                         }
@@ -632,7 +639,7 @@ struct PinnedRouteSheet: View {
 
                     alwaysPinCard
 
-                    if editingPinnedID == nil, let revPreview = computeReversePreview(includeTransfer: true) {
+                    if editingPinnedID == nil, let revPreview = cachedTransferReverse {
                         reversePreviewCard(revPreview)
                     }
                 }
@@ -669,6 +676,19 @@ struct PinnedRouteSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    private func refreshReversePreview(includeTransfer: Bool) {
+        guard editingPinnedID == nil else {
+            cachedDirectReverse = nil
+            cachedTransferReverse = nil
+            return
+        }
+        if includeTransfer {
+            cachedTransferReverse = computeReversePreview(includeTransfer: true)
+        } else {
+            cachedDirectReverse = computeReversePreview(includeTransfer: false)
         }
     }
 
@@ -1026,6 +1046,7 @@ struct PinnedRouteSheet: View {
             leg2Alight = nil
         }
 
+        refreshReversePreview(includeTransfer: true)
         step = .pickLeg2Stops
     }
 
@@ -1135,6 +1156,8 @@ struct PinnedRouteSheet: View {
         leg2Board = nil
         leg2Alight = nil
         leg2StopFilter = ""
+        cachedDirectReverse = nil
+        cachedTransferReverse = nil
     }
 
     private func nearestStopID(in stops: [RouteStopOption], to target: GeoPoint?) -> String? {

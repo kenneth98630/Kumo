@@ -55,6 +55,7 @@ final class NearbyBusViewModel: ObservableObject {
     @Published var radiusMeters: Double = 350.0
     @Published var viewMode: NearbyViewMode = .byRoute
     @Published var searchQuery: String = ""
+    @Published var hideNoService: Bool = false
     @Published var rows: [NearbyRouteRow] = []
     @Published var isLoading: Bool = false
     @Published var loadingItemIDs: Set<String> = []
@@ -76,9 +77,10 @@ final class NearbyBusViewModel: ObservableObject {
     private let indexStore = BusIndexStore.shared
 
     var filteredRows: [NearbyRouteRow] {
+        let base = hideNoService ? rows.filter { !$0.arrivals.isEmpty || !$0.etaLoaded } : rows
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return rows }
-        return rows.filter { row in
+        guard !q.isEmpty else { return base }
+        return base.filter { row in
             row.item.route.routeNo.localizedCaseInsensitiveContains(q) ||
             row.item.route.destZh.localizedCaseInsensitiveContains(q) ||
             row.item.boardingStop.nameZh.localizedCaseInsensitiveContains(q)
