@@ -503,6 +503,8 @@ struct SettingsSheet: View {
                     .padding(.horizontal, 20)
                     .padding(.bottom, 28)
                 }
+                .scrollDismissesKeyboard(.interactively)
+                .dynamicTypeSize(.xSmall ... .xxLarge)
             }
         }
         .sheet(isPresented: $showDebugSheet) {

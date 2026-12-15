@@ -7,96 +7,106 @@ struct MediumRadarWidgetView: View {
     let tokens: ThemeTokens
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Single-line Header with Tappable Destination Cycle Pill
-            HStack(spacing: 6) {
-                Button(intent: CycleDestinationIntent()) {
-                    HStack(spacing: 5) {
-                        Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+        GeometryReader { proxy in
+            let wm = AdaptiveWidgetMetrics(size: proxy.size)
 
-                        Text(entry.snapshot.destination?.name ?? "Kumo")
-                            .font(.system(.caption, design: .rounded, weight: .bold))
-                            .foregroundStyle(tokens.textPrimary)
+            VStack(alignment: .leading, spacing: wm.mediumHeaderSpacing) {
+                // Single-line Header with Tappable Destination Cycle Pill
+                HStack(spacing: 6) {
+                    Button(intent: CycleDestinationIntent()) {
+                        HStack(spacing: 5) {
+                            Image(systemName: entry.snapshot.destination?.icon ?? "house.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+
+                            Text(entry.snapshot.destination?.name ?? "Kumo")
+                                .font(.system(.caption, design: .rounded, weight: .bold))
+                                .foregroundStyle(tokens.textPrimary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(tokens.textMuted)
+                        }
+                        .padding(.horizontal, wm.isCompactMedium ? 7 : 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(tokens.controlSurface))
+                        .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    if entry.snapshot.usedCachedLocation {
+                        Text("· 快取位置")
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .foregroundStyle(tokens.statusWarning)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(tokens.textMuted)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(tokens.controlSurface))
-                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
 
-                if entry.snapshot.usedCachedLocation {
-                    Text("· 快取位置")
+                    Spacer(minLength: 4)
+
+                    Text(Self.timeFormatter.string(from: entry.snapshot.updatedAt))
                         .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(tokens.statusWarning)
-                        .lineLimit(1)
-                }
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted)
+                        .fixedSize()
 
-                Spacer(minLength: 4)
-
-                Text(Self.timeFormatter.string(from: entry.snapshot.updatedAt))
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(tokens.textMuted)
-
-                Button(intent: RefreshRadarIntent()) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(tokens.textSecondary)
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(tokens.controlSurface))
-                        .overlay(Circle().strokeBorder(tokens.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-            }
-
-            if entry.snapshot.candidates.isEmpty {
-                Spacer(minLength: 4)
-                Text(entry.snapshot.statusMessage ?? "附近暫無直達尾班車 · 點右上刷新")
-                    .font(.system(.caption, design: .rounded, weight: .medium))
-                    .foregroundStyle(tokens.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                Spacer(minLength: 4)
-                Text(entry.diagnosticTag)
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(tokens.textMuted.opacity(0.75))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .lineLimit(1)
-            } else {
-                // Strictly aligned 3-column Top 3 rows
-                VStack(spacing: 6) {
-                    ForEach(Array(entry.snapshot.candidates.prefix(3))) { candidate in
-                        rowView(for: candidate)
+                    Button(intent: RefreshRadarIntent()) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(tokens.textSecondary)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(tokens.controlSurface))
+                            .overlay(Circle().strokeBorder(tokens.border, lineWidth: 1))
                     }
+                    .buttonStyle(.plain)
+                    .fixedSize()
                 }
-                Spacer(minLength: 0)
+
+                if entry.snapshot.candidates.isEmpty {
+                    Spacer(minLength: 4)
+                    Text(entry.snapshot.statusMessage ?? "附近暫無直達尾班車 · 點右上刷新")
+                        .font(.system(.caption, design: .rounded, weight: .medium))
+                        .foregroundStyle(tokens.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                    Text(entry.diagnosticTag)
+                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted.opacity(0.75))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .lineLimit(1)
+                } else {
+                    // Strictly aligned 3-column Top 3 rows scaled to actual widget height
+                    VStack(spacing: wm.mediumRowSpacing) {
+                        ForEach(Array(entry.snapshot.candidates.prefix(3))) { candidate in
+                            rowView(for: candidate, wm: wm)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            .dynamicTypeSize(.xSmall ... .large)
         }
     }
 
-    private func rowView(for candidate: RadarCandidate) -> some View {
+    private func rowView(for candidate: RadarCandidate, wm: AdaptiveWidgetMetrics) -> some View {
         let disp = candidate.displayArrivals(at: entry.date)
         let primary = disp.primary
         let secondary = disp.secondary.first
         let missedFirst = disp.missedFirst
 
-        return HStack(spacing: 8) {
-            // Column 1: Fixed-width Route Pill
+        return HStack(spacing: wm.isCompactMedium ? 6 : 8) {
+            // Column 1: Adaptive Fixed-width Route Pill
             OperatorBadge(
                 routeNo: candidate.routeNo,
                 operatorKind: candidate.operatorKind,
                 tokens: tokens,
                 compact: true,
-                fixedWidth: 52
+                fixedWidth: wm.mediumBadgeWidth
             )
 
             // Column 2: Stop Name (+ minimal ★ pinned tag) + Walk / Transfer / Distance

@@ -6,6 +6,8 @@ struct RouteCardView: View {
     let now: Date
     let isHero: Bool
 
+    @Environment(\.adaptiveMetrics) private var metrics
+
     var body: some View {
         let disp = candidate.displayArrivals(at: now)
         let primary = disp.primary
@@ -14,99 +16,20 @@ struct RouteCardView: View {
         let totalMins = Int(round(candidate.estimatedTotalMinutes(at: now)))
 
         VStack(alignment: .leading, spacing: isHero ? 12 : 8) {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .center, spacing: metrics.tier == .compact ? 8 : 10) {
                 // Left: Route Badge + Boarding Stop Info
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 5) {
-                        OperatorBadge(
-                            routeNo: candidate.routeNo,
-                            operatorKind: candidate.operatorKind,
-                            tokens: tokens,
-                            compact: !isHero || candidate.transfer != nil
-                        )
-
-                        if let transfer = candidate.transfer {
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(tokens.textMuted)
-
-                            OperatorBadge(
-                                routeNo: transfer.secondRouteNo,
-                                operatorKind: transfer.secondOperatorKind,
-                                tokens: tokens,
-                                compact: true
-                            )
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            routeBadgesGroup
+                            metaBadgesGroup
                         }
-
-                        if candidate.isTransferRelay {
-                            HStack(spacing: 3) {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 9, weight: .bold))
-                                Text("轉乘續程")
-                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            }
-                            .foregroundStyle(tokens.isDark ? tokens.statusCatchable : tokens.accentSkyDeep)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                Capsule()
-                                    .fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft)
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(tokens.isDark ? tokens.borderStrong : tokens.border, lineWidth: 1)
-                            )
-                            .fixedSize()
-                        } else if candidate.isPinned {
-                            HStack(spacing: 3) {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 9, weight: .bold))
-                                Text("常用")
-                                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            }
-                            .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                Capsule()
-                                    .fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft)
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(tokens.isDark ? tokens.borderStrong : tokens.border, lineWidth: 1)
-                            )
-                            .fixedSize()
-                        } else if isHero && candidate.transfer == nil {
-                            Text("最快方案")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSakuraDeep)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule()
-                                        .fill(tokens.isDark ? tokens.controlSurface : tokens.accentSakuraSoft)
-                                )
-                                .fixedSize()
-                        }
-
-                        if let fareText = candidate.formattedFare {
-                            Text(fareText)
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule()
-                                        .fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface)
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(tokens.border, lineWidth: 1)
-                                )
-                                .fixedSize()
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 5) { routeBadgesGroup }
+                            HStack(spacing: 5) { metaBadgesGroup }
                         }
                     }
+                    .dynamicTypeSize(.xSmall ... .xxLarge)
 
                     Text(stopHeadline)
                         .font(.system(isHero ? .headline : .subheadline, design: .rounded, weight: .semibold))
@@ -175,7 +98,7 @@ struct RouteCardView: View {
                                 MiniOperatorTag(busOperator: primary.busOperator, tokens: tokens)
                             }
                             Text(mins == 0 ? "即將" : "\(mins)")
-                                .font(.system(size: isHero ? 32 : 24, weight: .bold, design: .rounded))
+                                .font(.system(size: metrics.heroETAFontSize(isHero: isHero), weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .lineLimit(1)
                                 .contentTransition(.numericText())
@@ -248,8 +171,8 @@ struct RouteCardView: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, isHero ? 18 : 14)
+        .padding(.horizontal, metrics.cardHorizontalPadding)
+        .padding(.vertical, metrics.cardVerticalPadding(isHero: isHero))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous)
@@ -265,6 +188,80 @@ struct RouteCardView: View {
             x: 0,
             y: isHero ? tokens.shadowY : 4
         )
+    }
+
+    @ViewBuilder
+    private var routeBadgesGroup: some View {
+        OperatorBadge(
+            routeNo: candidate.routeNo,
+            operatorKind: candidate.operatorKind,
+            tokens: tokens,
+            compact: !isHero || candidate.transfer != nil || metrics.tier == .compact
+        )
+
+        if let transfer = candidate.transfer {
+            Image(systemName: "arrow.right")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(tokens.textMuted)
+
+            OperatorBadge(
+                routeNo: transfer.secondRouteNo,
+                operatorKind: transfer.secondOperatorKind,
+                tokens: tokens,
+                compact: true
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var metaBadgesGroup: some View {
+        if candidate.isTransferRelay {
+            HStack(spacing: 3) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 9, weight: .bold))
+                Text("轉乘續程")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(tokens.isDark ? tokens.statusCatchable : tokens.accentSkyDeep)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+            .overlay(Capsule().strokeBorder(tokens.isDark ? tokens.borderStrong : tokens.border, lineWidth: 1))
+            .fixedSize()
+        } else if candidate.isPinned {
+            HStack(spacing: 3) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 9, weight: .bold))
+                Text("常用")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+            }
+            .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+            .overlay(Capsule().strokeBorder(tokens.isDark ? tokens.borderStrong : tokens.border, lineWidth: 1))
+            .fixedSize()
+        } else if isHero && candidate.transfer == nil {
+            Text("最快方案")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSakuraDeep)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(tokens.isDark ? tokens.controlSurface : tokens.accentSakuraSoft))
+                .fixedSize()
+        }
+
+        if let fareText = candidate.formattedFare {
+            Text(fareText)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface))
+                .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                .fixedSize()
+        }
     }
 
     private var stopHeadline: String {

@@ -15,34 +15,39 @@ struct LockScreenRadarView: View {
             let secondary = disp.secondary.first
             let missedFirst = disp.missedFirst
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 // Line 1 (Bold): Destination Icon (+ ★ if pinned) + Route (+ compact fare when space allows) · Stop Name
                 let farePart = (missedFirst == nil && top.transfer == nil) ? (top.formattedFare.map { " \($0)" } ?? "") : ""
                 Text("\(prefix)\(top.isPinned ? " ★" : "") \(routeTitle(for: top))\(farePart) · \(top.boardingStopName)")
                     .font(.system(.headline, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.75)
 
                 // Line 2 (Monospaced): ETA / Missed alert · Walk or Distance
                 Text(etaLine(for: top, primary: primary, secondary: secondary, missedFirst: missedFirst, allMissed: disp.allMissed))
                     .font(.system(.caption, design: .rounded, weight: .medium))
                     .monospacedDigit()
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.75)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .dynamicTypeSize(.xSmall ... .medium)
         } else {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(prefix) \(entry.snapshot.destination?.name ?? "Kumo")")
                     .font(.system(.headline, design: .rounded, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Text(entry.snapshot.statusMessage ?? "暫無班次")
                     .font(.system(.caption, design: .rounded))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .dynamicTypeSize(.xSmall ... .medium)
         }
     }
 

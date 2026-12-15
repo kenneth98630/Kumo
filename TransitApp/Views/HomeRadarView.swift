@@ -34,54 +34,58 @@ struct HomeRadarView: View {
     var body: some View {
         let resolvedDest = viewModel.activeDestinationResolution
 
-        ZStack {
-            AppCanvasBackground(tokens: tokens)
+        GeometryReader { geo in
+            let metrics = AdaptiveLayoutMetrics(width: geo.size.width)
 
-            VStack(spacing: 0) {
-                FloatingPillHeader(
-                    tokens: tokens,
-                    destinations: viewModel.destinations,
-                    activeDestination: resolvedDest.destination,
-                    isAutoSelected: resolvedDest.isAuto,
-                    isRefreshing: viewModel.isRefreshing,
-                    themePreference: viewModel.preferences.theme,
-                    onSelectDestination: { viewModel.selectDestination($0) },
-                    onEnableAuto: { viewModel.enableAutoDestination() },
-                    onAddDestination: {
-                        editingDestination = nil
-                        showDestinationPicker = true
-                    },
-                    onRefresh: {
-                        if activeTab == .radar {
-                            Task { await viewModel.refreshRadar(triggerHaptic: true) }
-                        } else {
-                            Task { await nearbyVM.loadIfNeeded(force: true) }
+            ZStack {
+                AppCanvasBackground(tokens: tokens)
+
+                VStack(spacing: 0) {
+                    FloatingPillHeader(
+                        tokens: tokens,
+                        destinations: viewModel.destinations,
+                        activeDestination: resolvedDest.destination,
+                        isAutoSelected: resolvedDest.isAuto,
+                        isRefreshing: viewModel.isRefreshing,
+                        themePreference: viewModel.preferences.theme,
+                        onSelectDestination: { viewModel.selectDestination($0) },
+                        onEnableAuto: { viewModel.enableAutoDestination() },
+                        onAddDestination: {
+                            editingDestination = nil
+                            showDestinationPicker = true
+                        },
+                        onRefresh: {
+                            if activeTab == .radar {
+                                Task { await viewModel.refreshRadar(triggerHaptic: true) }
+                            } else {
+                                Task { await nearbyVM.loadIfNeeded(force: true) }
+                            }
+                        },
+                        onToggleTheme: { viewModel.cycleThemeQuickly() },
+                        onOpenSettings: { showSettings = true }
+                    )
+                    .readableContentColumn()
+
+                    if activeTab == .radar {
+                        mainContent(activeDestination: resolvedDest.destination, metrics: metrics)
+                    } else {
+                        NearbyBusView(
+                            nearbyVM: nearbyVM,
+                            radarVM: viewModel,
+                            tokens: tokens
+                        ) { item in
+                            quickPinFromNearby = item
+                            showPinnedRoutes = true
                         }
-                    },
-                    onToggleTheme: { viewModel.cycleThemeQuickly() },
-                    onOpenSettings: { showSettings = true }
-                )
-
-                if activeTab == .radar {
-                    mainContent(activeDestination: resolvedDest.destination)
-                } else {
-                    NearbyBusView(
-                        nearbyVM: nearbyVM,
-                        radarVM: viewModel,
-                        tokens: tokens
-                    ) { item in
-                        quickPinFromNearby = item
-                        showPinnedRoutes = true
                     }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    floatingBottomSwitcher
+                        .padding(.top, 6)
+                        .padding(.bottom, 8)
+                }
             }
-
-            // Floating Bottom Segmented Pill (Radar / Nearby)
-            VStack {
-                Spacer()
-                floatingBottomSwitcher
-                    .padding(.bottom, 12)
-            }
+            .environment(\.adaptiveMetrics, metrics)
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: tokens.isDark)
         .sheet(isPresented: $showSettings, onDismiss: {
@@ -142,7 +146,7 @@ struct HomeRadarView: View {
     }
 
     @ViewBuilder
-    private func mainContent(activeDestination: SavedDestination?) -> some View {
+    private func mainContent(activeDestination: SavedDestination?, metrics: AdaptiveLayoutMetrics) -> some View {
         if activeDestination == nil {
             emptyStateView(
                 message: "還沒有設定「家」的位置喔，標記後即可隨時偵測最快回家的巴士",
@@ -164,59 +168,67 @@ struct HomeRadarView: View {
             }
         } else if let snapshot = viewModel.snapshot, !snapshot.candidates.isEmpty {
             ScrollView {
-                LazyVStack(spacing: 14) {
+                LazyVStack(spacing: metrics.cardStackSpacing) {
                     // Subtle quick-action bar for Pinned Routes (+ Free Sideload Widget Sync Code pill when C:NIL)
-                    HStack(spacing: 8) {
-                        if !AppGroupStore.shared.isAppGroupAvailable {
-                            Button {
-                                copyWidgetSyncCode()
-                            } label: {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            if !AppGroupStore.shared.isAppGroupAvailable {
+                                Button {
+                                    copyWidgetSyncCode()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: syncCodeCopied ? "checkmark" : "square.on.square")
+                                            .font(.system(size: 10, weight: .bold))
+                                        Text(syncCodeCopied ? "已複製配置碼" : "小組件配置碼")
+                                            .font(.system(.caption, design: .rounded, weight: .semibold))
+                                    }
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+                                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if viewModel.preferences.sortMode == .cheapest {
                                 HStack(spacing: 4) {
-                                    Image(systemName: syncCodeCopied ? "checkmark" : "square.on.square")
-                                        .font(.system(size: 10, weight: .bold))
-                                    Text(syncCodeCopied ? "已複製配置碼" : "小組件配置碼")
+                                    Image(systemName: "dollarsign.circle")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text("價格優先")
                                         .font(.system(.caption, design: .rounded, weight: .semibold))
                                 }
-                                .foregroundStyle(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface))
+                                .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                            }
+                            Button {
+                                showPinnedRoutes = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: viewModel.pinnedRoutes.isEmpty ? "plus" : "star.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(viewModel.pinnedRoutes.isEmpty ? "常用線" : "常用線 (\(viewModel.pinnedRoutes.count))")
+                                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                                        .monospacedDigit()
+                                }
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(tokens.textSecondary)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
-                                .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.accentSkySoft))
+                                .background(Capsule().fill(tokens.cardSurface))
                                 .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
-                        if viewModel.preferences.sortMode == .cheapest {
-                            HStack(spacing: 4) {
-                                Image(systemName: "dollarsign.circle")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("價格優先")
-                                    .font(.system(.caption, design: .rounded, weight: .semibold))
-                            }
-                            .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.textPrimary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface))
-                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
-                        }
-                        Spacer(minLength: 8)
-                        Button {
-                            showPinnedRoutes = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: viewModel.pinnedRoutes.isEmpty ? "plus" : "star.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text(viewModel.pinnedRoutes.isEmpty ? "常用線" : "常用線 (\(viewModel.pinnedRoutes.count))")
-                                    .font(.system(.caption, design: .rounded, weight: .semibold))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(tokens.textSecondary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(tokens.cardSurface))
-                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
                     }
+                    .dynamicTypeSize(.xSmall ... .xxLarge)
 
                     if let banner = snapshot.statusMessage {
                         Text(banner)
@@ -263,10 +275,11 @@ struct HomeRadarView: View {
 
                     footerStatusLine(snapshot: snapshot)
                         .padding(.top, 10)
-                        .padding(.bottom, 86)
+                        .padding(.bottom, 16)
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, metrics.horizontalPadding)
                 .padding(.top, 8)
+                .readableContentColumn()
                 .animation(
                     reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),
                     value: snapshot.candidates.map(\.id)
@@ -300,7 +313,7 @@ struct HomeRadarView: View {
                             .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .padding(.bottom, 84)
+                    .padding(.bottom, 16)
                 }
             }
         }
@@ -340,8 +353,8 @@ struct HomeRadarView: View {
 
     private var floatingBottomSwitcher: some View {
         HStack(spacing: 4) {
-            tabPillButton(tab: .radar, title: "雷達", icon: "dot.radiowaves.left.and.right")
-            tabPillButton(tab: .nearby, title: "附近", icon: "bus.fill")
+            tabPillButton(tab: .radar, title: "通勤", icon: "bus.fill")
+            tabPillButton(tab: .nearby, title: "附近", icon: "location.circle.fill")
         }
         .padding(5)
         .background(
@@ -353,6 +366,7 @@ struct HomeRadarView: View {
                 .strokeBorder(tokens.borderStrong, lineWidth: 1)
         )
         .shadow(color: tokens.shadowColor, radius: 14, x: 0, y: 6)
+        .dynamicTypeSize(.xSmall ... .xxLarge)
     }
 
     private func tabPillButton(tab: MainTab, title: String, icon: String) -> some View {

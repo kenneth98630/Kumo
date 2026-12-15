@@ -15,6 +15,7 @@ struct FloatingPillHeader: View {
     let onOpenSettings: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.adaptiveMetrics) private var metrics
     @State private var spinAngle: Double = 0
 
     var body: some View {
@@ -78,8 +79,8 @@ struct FloatingPillHeader: View {
 
             Spacer(minLength: 4)
 
-            // Right: Independent Circular Orbs
-            HStack(spacing: 8) {
+            // Right: Independent Circular Orbs (Protected from left pill squeezing)
+            HStack(spacing: metrics.tier == .compact ? 6 : 8) {
                 orbButton(systemName: "arrow.clockwise", accessibilityLabel: "重新整理") {
                     if !reduceMotion {
                         withAnimation(.easeInOut(duration: 0.55)) {
@@ -99,10 +100,13 @@ struct FloatingPillHeader: View {
                     onOpenSettings()
                 }
             }
+            .fixedSize()
+            .layoutPriority(1)
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, metrics.horizontalPadding)
         .padding(.top, 8)
         .padding(.bottom, 6)
+        .dynamicTypeSize(.xSmall ... .xxLarge)
     }
 
     private var pillTitle: String {
@@ -123,7 +127,7 @@ struct FloatingPillHeader: View {
             Image(systemName: systemName)
                 .font(.system(size: 14, weight: .semibold, design: .rounded))
                 .foregroundStyle(tokens.textPrimary)
-                .frame(width: 38, height: 38)
+                .frame(width: metrics.headerOrbSize, height: metrics.headerOrbSize)
                 .background(
                     Circle()
                         .fill(tokens.cardSurface)

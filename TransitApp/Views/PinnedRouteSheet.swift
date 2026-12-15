@@ -342,49 +342,50 @@ struct PinnedRouteSheet: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     // MARK: - Step 3: Leg 1 Boarding Stop
     private var pickLeg1BoardingView: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let route = leg1Route {
-                        selectedRouteSummaryCard(route: route, changeLabel: "更換路線") {
-                            step = .pickLeg1Route
-                            loadLeg1Routes()
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let route = leg1Route {
+                    selectedRouteSummaryCard(route: route, changeLabel: "更換路線") {
+                        step = .pickLeg1Route
+                        loadLeg1Routes()
                     }
+                }
 
-                    Text("3. 選擇第 1 程上車站（自動標註最近站點）")
-                        .font(.system(.caption, design: .rounded, weight: .bold))
-                        .foregroundStyle(tokens.textMuted)
+                Text("3. 選擇第 1 程上車站（自動標註最近站點）")
+                    .font(.system(.caption, design: .rounded, weight: .bold))
+                    .foregroundStyle(tokens.textMuted)
 
-                    searchField(placeholder: "篩選上車站名…", text: $stopFilter) { _ in }
+                searchField(placeholder: "篩選上車站名…", text: $stopFilter) { _ in }
 
-                    let nearestID = nearestStopID(in: leg1Stops, to: userLocation)
-                    let filtered = filterStops(leg1Stops, query: stopFilter)
+                let nearestID = nearestStopID(in: leg1Stops, to: userLocation)
+                let filtered = filterStops(leg1Stops, query: stopFilter)
 
-                    LazyVStack(spacing: 6) {
-                        ForEach(filtered) { opt in
-                            stopRowButton(
-                                opt: opt,
-                                isSelected: leg1Board?.id == opt.id,
-                                highlightTag: opt.id == nearestID ? "最近" : nil,
-                                distanceText: distanceLabel(from: userLocation, to: opt.stop.point, prefix: "距此 ")
-                            ) {
-                                leg1Board = opt
-                                if let curAlight = leg1Alight, curAlight.seq <= opt.seq {
-                                    leg1Alight = nil
-                                }
+                LazyVStack(spacing: 6) {
+                    ForEach(filtered) { opt in
+                        stopRowButton(
+                            opt: opt,
+                            isSelected: leg1Board?.id == opt.id,
+                            highlightTag: opt.id == nearestID ? "最近" : nil,
+                            distanceText: distanceLabel(from: userLocation, to: opt.stop.point, prefix: "距此 ")
+                        ) {
+                            leg1Board = opt
+                            if let curAlight = leg1Alight, curAlight.seq <= opt.seq {
+                                leg1Alight = nil
                             }
                         }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
             }
-
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             bottomActionBar {
                 Button {
                     stopFilter = ""
@@ -409,53 +410,53 @@ struct PinnedRouteSheet: View {
         let nearestDestID = nearestStopID(in: downstreamStops, to: boundDestinationPoint)
         let filtered = filterStops(downstreamStops, query: stopFilter)
 
-        return VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let route = leg1Route, let board = leg1Board {
-                        HStack(spacing: 8) {
-                            OperatorBadge(routeNo: route.routeNo, operatorKind: route.operatorKind, tokens: tokens, compact: true)
-                            Text("上車：\(board.stop.nameZh)")
-                                .font(.system(.caption, design: .rounded, weight: .semibold))
-                                .foregroundStyle(tokens.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(12)
-                        .background(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).fill(tokens.cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.border, lineWidth: 1))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let route = leg1Route, let board = leg1Board {
+                    HStack(spacing: 8) {
+                        OperatorBadge(routeNo: route.routeNo, operatorKind: route.operatorKind, tokens: tokens, compact: true)
+                        Text("上車：\(board.stop.nameZh)")
+                            .font(.system(.caption, design: .rounded, weight: .semibold))
+                            .foregroundStyle(tokens.textPrimary)
+                            .lineLimit(1)
+                        Spacer()
                     }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).fill(tokens.cardSurface))
+                    .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.border, lineWidth: 1))
+                }
 
-                    Text("4. 選擇第 1 程下車站或轉車站（選填）")
-                        .font(.system(.caption, design: .rounded, weight: .bold))
-                        .foregroundStyle(tokens.textMuted)
+                Text("4. 選擇第 1 程下車站或轉車站（選填）")
+                    .font(.system(.caption, design: .rounded, weight: .bold))
+                    .foregroundStyle(tokens.textMuted)
 
-                    searchField(placeholder: "搜尋下車站 / 轉車站名…", text: $stopFilter) { _ in }
+                searchField(placeholder: "搜尋下車站 / 轉車站名…", text: $stopFilter) { _ in }
 
-                    LazyVStack(spacing: 6) {
-                        ForEach(filtered) { opt in
-                            stopRowButton(
-                                opt: opt,
-                                isSelected: leg1Alight?.id == opt.id,
-                                highlightTag: opt.id == nearestDestID ? "近目的地" : nil,
-                                distanceText: distanceLabel(from: boundDestinationPoint, to: opt.stop.point, prefix: "距目的地 ")
-                            ) {
-                                leg1Alight = (leg1Alight?.id == opt.id) ? nil : opt
-                                refreshReversePreview(includeTransfer: false)
-                            }
+                LazyVStack(spacing: 6) {
+                    ForEach(filtered) { opt in
+                        stopRowButton(
+                            opt: opt,
+                            isSelected: leg1Alight?.id == opt.id,
+                            highlightTag: opt.id == nearestDestID ? "近目的地" : nil,
+                            distanceText: distanceLabel(from: boundDestinationPoint, to: opt.stop.point, prefix: "距目的地 ")
+                        ) {
+                            leg1Alight = (leg1Alight?.id == opt.id) ? nil : opt
+                            refreshReversePreview(includeTransfer: false)
                         }
-                    }
-
-                    alwaysPinCard
-
-                    if editingPinnedID == nil, let revPreview = cachedDirectReverse {
-                        reversePreviewCard(revPreview)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-            }
 
+                alwaysPinCard
+
+                if editingPinnedID == nil, let revPreview = cachedDirectReverse {
+                    reversePreviewCard(revPreview)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             bottomActionBar {
                 VStack(spacing: 10) {
                     Button {
@@ -542,6 +543,7 @@ struct PinnedRouteSheet: View {
             .padding(.horizontal, 20)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     // MARK: - Step 5B: Confirm Leg 2 Boarding & Optional Final Alighting Stop
@@ -551,102 +553,102 @@ struct PinnedRouteSheet: View {
         let nearestTransferBoardID = nearestStopID(in: leg2Stops, to: leg1Alight?.stop.point)
         let nearestFinalDestID = nearestStopID(in: leg2Downstream, to: boundDestinationPoint)
 
-        return VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let r1 = leg1Route, let r2 = leg2Route {
-                        HStack(spacing: 8) {
-                            OperatorBadge(routeNo: r1.routeNo, operatorKind: r1.operatorKind, tokens: tokens, compact: true)
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(tokens.textMuted)
-                            OperatorBadge(routeNo: r2.routeNo, operatorKind: r2.operatorKind, tokens: tokens, compact: true)
-                            Spacer()
-                            Button("換第 2 程") {
-                                step = .pickLeg2Route
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let r1 = leg1Route, let r2 = leg2Route {
+                    HStack(spacing: 8) {
+                        OperatorBadge(routeNo: r1.routeNo, operatorKind: r1.operatorKind, tokens: tokens, compact: true)
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(tokens.textMuted)
+                        OperatorBadge(routeNo: r2.routeNo, operatorKind: r2.operatorKind, tokens: tokens, compact: true)
+                        Spacer()
+                        Button("換第 2 程") {
+                            step = .pickLeg2Route
+                        }
+                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                        .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).fill(tokens.cardSurface))
+                    .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.borderStrong, lineWidth: 1))
+                }
+
+                // Leg 2 Boarding Stop (auto-preselected nearest to Leg 1 alighting stop, expandable to adjust)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("第 2 程上車站（已自動預選最近轉車站，可點擊微調）")
+                        .font(.system(.caption, design: .rounded, weight: .bold))
+                        .foregroundStyle(tokens.textMuted)
+
+                    Menu {
+                        ForEach(leg2Stops) { opt in
+                            Button("\(opt.seq). \(opt.stop.nameZh)\(opt.id == nearestTransferBoardID ? "（最近轉車站）" : "")") {
+                                leg2Board = opt
+                                if let curA = leg2Alight, curA.seq <= opt.seq {
+                                    leg2Alight = nil
+                                }
+                                refreshReversePreview(includeTransfer: true)
                             }
-                            .font(.system(.caption, design: .rounded, weight: .semibold))
-                            .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                        }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(leg2Board?.stop.nameZh ?? "選擇第 2 程上車站")
+                                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                                    .foregroundStyle(tokens.textPrimary)
+                                if let b = leg2Board,
+                                   let distText = distanceLabel(from: leg1Alight?.stop.point, to: b.stop.point, prefix: "距第 1 程下車 ") {
+                                    Text(distText)
+                                        .font(.system(.caption2, design: .rounded))
+                                        .monospacedDigit()
+                                        .foregroundStyle(tokens.textMuted)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(tokens.textMuted)
                         }
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).fill(tokens.cardSurface))
-                        .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.borderStrong, lineWidth: 1))
-                    }
-
-                    // Leg 2 Boarding Stop (auto-preselected nearest to Leg 1 alighting stop, expandable to adjust)
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("第 2 程上車站（已自動預選最近轉車站，可點擊微調）")
-                            .font(.system(.caption, design: .rounded, weight: .bold))
-                            .foregroundStyle(tokens.textMuted)
-
-                        Menu {
-                            ForEach(leg2Stops) { opt in
-                                Button("\(opt.seq). \(opt.stop.nameZh)\(opt.id == nearestTransferBoardID ? "（最近轉車站）" : "")") {
-                                    leg2Board = opt
-                                    if let curA = leg2Alight, curA.seq <= opt.seq {
-                                        leg2Alight = nil
-                                    }
-                                    refreshReversePreview(includeTransfer: true)
-                                }
-                            }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(leg2Board?.stop.nameZh ?? "選擇第 2 程上車站")
-                                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
-                                        .foregroundStyle(tokens.textPrimary)
-                                    if let b = leg2Board,
-                                       let distText = distanceLabel(from: leg1Alight?.stop.point, to: b.stop.point, prefix: "距第 1 程下車 ") {
-                                        Text(distText)
-                                            .font(.system(.caption2, design: .rounded))
-                                            .monospacedDigit()
-                                            .foregroundStyle(tokens.textMuted)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(tokens.textMuted)
-                            }
-                            .padding(12)
-                            .background(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).fill(tokens.cardSurface))
-                            .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.border, lineWidth: 1))
-                        }
-                    }
-
-                    // Optional Leg 2 Final Alighting Stop
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("第 2 程最終下車站（選填，可略過直接儲存）")
-                            .font(.system(.caption, design: .rounded, weight: .bold))
-                            .foregroundStyle(tokens.textMuted)
-
-                        searchField(placeholder: "篩選最終下車站名…", text: $leg2StopFilter) { _ in }
-
-                        LazyVStack(spacing: 6) {
-                            ForEach(filterStops(leg2Downstream, query: leg2StopFilter)) { opt in
-                                stopRowButton(
-                                    opt: opt,
-                                    isSelected: leg2Alight?.id == opt.id,
-                                    highlightTag: opt.id == nearestFinalDestID ? "近目的地" : nil,
-                                    distanceText: distanceLabel(from: boundDestinationPoint, to: opt.stop.point, prefix: "距目的地 ")
-                                ) {
-                                    leg2Alight = (leg2Alight?.id == opt.id) ? nil : opt
-                                    refreshReversePreview(includeTransfer: true)
-                                }
-                            }
-                        }
-                    }
-
-                    alwaysPinCard
-
-                    if editingPinnedID == nil, let revPreview = cachedTransferReverse {
-                        reversePreviewCard(revPreview)
+                        .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.border, lineWidth: 1))
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-            }
 
+                // Optional Leg 2 Final Alighting Stop
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("第 2 程最終下車站（選填，可略過直接儲存）")
+                        .font(.system(.caption, design: .rounded, weight: .bold))
+                        .foregroundStyle(tokens.textMuted)
+
+                    searchField(placeholder: "篩選最終下車站名…", text: $leg2StopFilter) { _ in }
+
+                    LazyVStack(spacing: 6) {
+                        ForEach(filterStops(leg2Downstream, query: leg2StopFilter)) { opt in
+                            stopRowButton(
+                                opt: opt,
+                                isSelected: leg2Alight?.id == opt.id,
+                                highlightTag: opt.id == nearestFinalDestID ? "近目的地" : nil,
+                                distanceText: distanceLabel(from: boundDestinationPoint, to: opt.stop.point, prefix: "距目的地 ")
+                            ) {
+                                leg2Alight = (leg2Alight?.id == opt.id) ? nil : opt
+                                refreshReversePreview(includeTransfer: true)
+                            }
+                        }
+                    }
+                }
+
+                alwaysPinCard
+
+                if editingPinnedID == nil, let revPreview = cachedTransferReverse {
+                    reversePreviewCard(revPreview)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             bottomActionBar {
                 Button {
                     savePinnedRoute(includeTransfer: true)

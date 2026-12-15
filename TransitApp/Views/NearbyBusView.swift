@@ -6,6 +6,7 @@ struct NearbyBusView: View {
     let tokens: ThemeTokens
     let onQuickPin: (NearbyRouteItem) -> Void
 
+    @Environment(\.adaptiveMetrics) private var metrics
     @State private var expandedRowID: String? = nil
     @State private var expandedStopsCache: [String: [RouteStopOption]] = [:]
 
@@ -40,88 +41,99 @@ struct NearbyBusView: View {
                 .background(RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous).fill(tokens.cardSurface))
                 .overlay(RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous).strokeBorder(tokens.border, lineWidth: 1))
 
-                HStack(spacing: 8) {
-                    // By Route / By Stop toggle
-                    HStack(spacing: 4) {
-                        ForEach(NearbyViewMode.allCases) { mode in
-                            let selected = nearbyVM.viewMode == mode
-                            Button {
-                                nearbyVM.viewMode = mode
-                            } label: {
-                                Text(mode.label)
-                                    .font(.system(.caption, design: .rounded, weight: .semibold))
-                                    .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textSecondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(
-                                        Capsule().fill(
-                                            selected
-                                                ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
-                                                : Color.clear
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        // By Route / By Stop toggle
+                        HStack(spacing: 3) {
+                            ForEach(NearbyViewMode.allCases) { mode in
+                                let selected = nearbyVM.viewMode == mode
+                                Button {
+                                    nearbyVM.viewMode = mode
+                                } label: {
+                                    Text(mode.label)
+                                        .font(.system(.caption, design: .rounded, weight: .semibold))
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                        .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textSecondary)
+                                        .padding(.horizontal, metrics.pillHorizontalPadding)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            Capsule().fill(
+                                                selected
+                                                    ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                                                    : Color.clear
+                                            )
                                         )
-                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                    .padding(3)
-                    .background(Capsule().fill(tokens.cardSurface))
-                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                        .padding(3)
+                        .background(Capsule().fill(tokens.cardSurface))
+                        .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                        .fixedSize()
 
-                    Spacer(minLength: 4)
-
-                    // Night-friendly filter toggle ("僅看有車")
-                    Button {
-                        nearbyVM.hideNoService.toggle()
-                    } label: {
-                        Text("僅有車")
-                            .font(.system(.caption2, design: .rounded, weight: .semibold))
-                            .foregroundStyle(nearbyVM.hideNoService ? tokens.primaryButtonText : tokens.textMuted)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule().fill(
-                                    nearbyVM.hideNoService
-                                        ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
-                                        : tokens.cardSurface
+                        // Night-friendly filter toggle ("僅有車")
+                        Button {
+                            nearbyVM.hideNoService.toggle()
+                        } label: {
+                            Text("僅有車")
+                                .font(.system(.caption2, design: .rounded, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundStyle(nearbyVM.hideNoService ? tokens.primaryButtonText : tokens.textMuted)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(
+                                    Capsule().fill(
+                                        nearbyVM.hideNoService
+                                            ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                                            : tokens.cardSurface
+                                    )
                                 )
-                            )
-                            .overlay(Capsule().strokeBorder(tokens.border, lineWidth: nearbyVM.hideNoService ? 0 : 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    // Radius Selector
-                    HStack(spacing: 4) {
-                        ForEach(radiusOptions, id: \.self) { r in
-                            let selected = nearbyVM.radiusMeters == r
-                            Button {
-                                nearbyVM.radiusMeters = r
-                                Task { await nearbyVM.loadIfNeeded(force: true) }
-                            } label: {
-                                Text("\(Int(r))m")
-                                    .font(.system(.caption2, design: .rounded, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textMuted)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        Capsule().fill(
-                                            selected
-                                                ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
-                                                : Color.clear
-                                        )
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                                .overlay(Capsule().strokeBorder(tokens.border, lineWidth: nearbyVM.hideNoService ? 0 : 1))
                         }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+
+                        // Radius Selector
+                        HStack(spacing: 3) {
+                            ForEach(radiusOptions, id: \.self) { r in
+                                let selected = nearbyVM.radiusMeters == r
+                                Button {
+                                    nearbyVM.radiusMeters = r
+                                    Task { await nearbyVM.loadIfNeeded(force: true) }
+                                } label: {
+                                    Text("\(Int(r))m")
+                                        .font(.system(.caption2, design: .rounded, weight: .semibold))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                        .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textMuted)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(
+                                            Capsule().fill(
+                                                selected
+                                                    ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                                                    : Color.clear
+                                            )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                        .background(Capsule().fill(tokens.cardSurface))
+                        .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
+                        .fixedSize()
                     }
-                    .padding(3)
-                    .background(Capsule().fill(tokens.cardSurface))
-                    .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                 }
+                .dynamicTypeSize(.xSmall ... .xxLarge)
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, metrics.horizontalPadding)
             .padding(.top, 4)
+            .readableContentColumn()
 
             // Main List
             if nearbyVM.isLoading && nearbyVM.rows.isEmpty {
@@ -178,12 +190,14 @@ struct NearbyBusView: View {
                                 .padding(.top, 4)
                             }
 
-                            Color.clear.frame(height: 84) // Space for floating bottom pill
+                            Color.clear.frame(height: 12)
                         }
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, metrics.horizontalPadding)
                         .padding(.top, 4)
+                        .readableContentColumn()
                     }
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable {
                     await nearbyVM.loadIfNeeded(force: true)
                 }
@@ -300,6 +314,8 @@ struct NearbyBusView: View {
                                 .foregroundStyle(tokens.textMuted)
                         }
                     }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(1)
                 }
             }
