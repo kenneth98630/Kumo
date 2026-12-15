@@ -30,6 +30,16 @@ struct RouteStopOption: Identifiable, Hashable {
     let ctbStopID: String?
 }
 
+struct NearbyRouteItem: Identifiable, Hashable {
+    var id: String { "\(route.routeKey)-\(boardingStop.id)" }
+    let route: BusRouteRecord
+    let boardingStop: BusStopRecord
+    let kmbStopID: String?
+    let ctbStopID: String?
+    let distanceMeters: Double
+    let seq: Int
+}
+
 struct TransferRouteSuggestion: Identifiable, Hashable {
     var id: String { route.routeKey }
     let route: BusRouteRecord
@@ -370,6 +380,346 @@ final class BusIndexStore {
         return IndexMetadata(version: version, stopCount: stopCount, routeCount: routeCount, updatedAt: now)
     }
     #endif
+
+    // MARK: - Nearby Full-Route Discovery (Replaces Official KMB/CTB App)
+    /// Finds all KMB/CTB/joint routes passing within `radiusMeters` of `center`.
+    /// For joint routes, automatically pairs the matching CTB stop within 100m of the KMB stop (and vice versa)
+    /// so batch KMB `stop-eta` queries never miss Citybus departures on joint-operated routes.
+    func findNearbyRoutes(around center: GeoPoint, radiusMeters: Double = 350.0) -> [NearbyRouteItem] {
+        guard let db = openReadOnlyDatabase() else { return [] }
+        defer { sqlite3_close(db) }
+
+        // Expand slightly (+100m) when gathering stops so joint-route counterpart stops within 100m are always present
+        let expandedStops = queryNearbyStops(db: db, around: center, radiusMeters: radiusMeters + 100.0)
+        guard !expandedStops.isEmpty else { return [] }
+
+        let stopMap = Dictionary(uniqueKeysWithValues: expandedStops.map { ($0.id, $0) })
+        let idsSQL = expandedStops.map { "'\($0.id.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+
+        let sql = """
+        SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+               r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
+               rs.co, rs.stop_id, rs.seq,
+               (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+        FROM route_stops rs
+        JOIN routes r ON r.route_key = rs.route_key
+        WHERE rs.stop_id IN (\(idsSQL));
+        """
+
+        struct RawHit {
+            let route: BusRouteRecord
+            let co: BusOperator
+            let stop: BusStopRecord
+            let seq: Int
+            let dist: Double
+        }
+
+        var hitsByRouteKey: [String: [RawHit]] = [:]
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let co = BusOperator(rawValue: columnString(stmt, 9)) else { continue }
+                let stopID = columnString(stmt, 10)
+                guard let stop = stopMap[stopID] else { continue }
+                let seq = Int(sqlite3_column_int(stmt, 11))
+                let totalStops = max(2, Int(sqlite3_column_int(stmt, 12)))
+                if seq >= totalStops { continue } // Terminus (alighting only)
+
+                let dist = center.distanceMeters(to: stop.point)
+                let route = parseRoute(stmt: stmt)
+                hitsByRouteKey[route.routeKey, default: []].append(
+                    RawHit(route: route, co: co, stop: stop, seq: seq, dist: dist)
+                )
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        var items: [NearbyRouteItem] = []
+        for (_, hits) in hitsByRouteKey {
+            guard let best = hits.min(by: { $0.dist < $1.dist }), best.dist <= radiusMeters else { continue }
+            let kmbHits = hits.filter { $0.co == .kmb }
+            let ctbHits = hits.filter { $0.co == .ctb }
+
+            var kmbID: String? = kmbHits.min(by: { $0.dist < $1.dist })?.stop.id
+            var ctbID: String? = ctbHits.min(by: { $0.dist < $1.dist })?.stop.id
+
+            // Strictly pair joint-route counterpart stop within 100m of the primary boarding stop
+            if best.route.operatorKind == .joint {
+                if let kBest = kmbHits.min(by: { $0.stop.point.distanceMeters(to: best.stop.point) < $1.stop.point.distanceMeters(to: best.stop.point) }),
+                   kBest.stop.point.distanceMeters(to: best.stop.point) <= 100.0 {
+                    kmbID = kBest.stop.id
+                }
+                if let cBest = ctbHits.min(by: { $0.stop.point.distanceMeters(to: best.stop.point) < $1.stop.point.distanceMeters(to: best.stop.point) }),
+                   cBest.stop.point.distanceMeters(to: best.stop.point) <= 100.0 {
+                    ctbID = cBest.stop.id
+                }
+            }
+
+            items.append(
+                NearbyRouteItem(
+                    route: best.route,
+                    boardingStop: best.stop,
+                    kmbStopID: kmbID,
+                    ctbStopID: ctbID,
+                    distanceMeters: best.dist,
+                    seq: best.seq
+                )
+            )
+        }
+
+        // Deduplicate special service variants with same routeNo + destination + stopName (prefer serviceType "1")
+        var deduped: [String: NearbyRouteItem] = [:]
+        for item in items {
+            let key = "\(item.route.routeNo)|\(item.route.destZh)|\(item.boardingStop.nameZh)"
+            if let existing = deduped[key] {
+                if item.route.serviceType == "1" && existing.route.serviceType != "1" {
+                    deduped[key] = item
+                }
+            } else {
+                deduped[key] = item
+            }
+        }
+
+        return deduped.values.sorted { lhs, rhs in
+            if abs(lhs.distanceMeters - rhs.distanceMeters) > 40 {
+                return lhs.distanceMeters < rhs.distanceMeters
+            }
+            if lhs.route.routeNo.count != rhs.route.routeNo.count {
+                return lhs.route.routeNo.count < rhs.route.routeNo.count
+            }
+            return lhs.route.routeNo < rhs.route.routeNo
+        }
+    }
+
+    // MARK: - Automatic Reverse Pinned Route Pairing (Opposite Bound + Circular + 2-Leg Transfer)
+    private struct ReversedLegResult {
+        let route: BusRouteRecord
+        let board: RouteStopOption
+        let alight: RouteStopOption
+    }
+
+    func findReversePinnedRoute(
+        leg1Route: BusRouteRecord,
+        leg1Board: RouteStopOption,
+        leg1Alight: RouteStopOption?,
+        leg2Route: BusRouteRecord?,
+        leg2Board: RouteStopOption?,
+        leg2Alight: RouteStopOption?,
+        outboundDestID: UUID?,
+        allDestinations: [SavedDestination],
+        alwaysPin: Bool
+    ) -> PinnedRoute? {
+        let outboundDest = allDestinations.first(where: { $0.id == outboundDestID })
+        let reverseDestID = suggestReverseDestinationID(
+            outboundDest: outboundDest,
+            outboundOriginPoint: leg1Board.stop.point,
+            allDestinations: allDestinations
+        )
+
+        // 2-Leg Transfer: BOTH legs MUST reverse cleanly; otherwise return nil!
+        if let r2 = leg2Route, let b2 = leg2Board {
+            guard let revFirst = resolveReverseSingleLeg(
+                route: r2,
+                board: b2,
+                alight: leg2Alight,
+                destFallbackPoint: outboundDest?.coordinate
+            ),
+            let revSecond = resolveReverseSingleLeg(
+                route: leg1Route,
+                board: leg1Board,
+                alight: leg1Alight,
+                destFallbackPoint: b2.stop.point
+            ) else {
+                return nil
+            }
+
+            let revTransfer = PinnedTransferLeg(
+                routeKey: revSecond.route.routeKey,
+                routeNo: revSecond.route.routeNo,
+                operators: revSecond.route.operators,
+                boundKMB: revSecond.route.boundKMB,
+                boundCTB: revSecond.route.boundCTB,
+                serviceType: revSecond.route.serviceType,
+                boardingStopID: revSecond.board.stop.id,
+                kmbBoardingStopID: revSecond.board.kmbStopID,
+                ctbBoardingStopID: revSecond.board.ctbStopID,
+                boardingStopName: revSecond.board.stop.nameZh,
+                boardingLat: revSecond.board.stop.lat,
+                boardingLng: revSecond.board.stop.lng,
+                alightingStopID: revSecond.alight.stop.id,
+                alightingStopName: revSecond.alight.stop.nameZh,
+                alightingLat: revSecond.alight.stop.lat,
+                alightingLng: revSecond.alight.stop.lng
+            )
+
+            return PinnedRoute(
+                destinationID: reverseDestID,
+                routeKey: revFirst.route.routeKey,
+                routeNo: revFirst.route.routeNo,
+                operators: revFirst.route.operators,
+                boundKMB: revFirst.route.boundKMB,
+                boundCTB: revFirst.route.boundCTB,
+                serviceType: revFirst.route.serviceType,
+                boardingStopID: revFirst.board.stop.id,
+                kmbBoardingStopID: revFirst.board.kmbStopID,
+                ctbBoardingStopID: revFirst.board.ctbStopID,
+                boardingStopName: revFirst.board.stop.nameZh,
+                boardingLat: revFirst.board.stop.lat,
+                boardingLng: revFirst.board.stop.lng,
+                boardingStopSeq: revFirst.board.seq,
+                alightingStopID: revFirst.alight.stop.id,
+                alightingStopName: revFirst.alight.stop.nameZh,
+                alightingStopSeq: revFirst.alight.seq,
+                alightingLat: revFirst.alight.stop.lat,
+                alightingLng: revFirst.alight.stop.lng,
+                transferLeg: revTransfer,
+                alwaysPin: alwaysPin
+            )
+        }
+
+        // Direct Route Reversal
+        guard let rev = resolveReverseSingleLeg(
+            route: leg1Route,
+            board: leg1Board,
+            alight: leg1Alight,
+            destFallbackPoint: outboundDest?.coordinate
+        ) else {
+            return nil
+        }
+
+        return PinnedRoute(
+            destinationID: reverseDestID,
+            routeKey: rev.route.routeKey,
+            routeNo: rev.route.routeNo,
+            operators: rev.route.operators,
+            boundKMB: rev.route.boundKMB,
+            boundCTB: rev.route.boundCTB,
+            serviceType: rev.route.serviceType,
+            boardingStopID: rev.board.stop.id,
+            kmbBoardingStopID: rev.board.kmbStopID,
+            ctbBoardingStopID: rev.board.ctbStopID,
+            boardingStopName: rev.board.stop.nameZh,
+            boardingLat: rev.board.stop.lat,
+            boardingLng: rev.board.stop.lng,
+            boardingStopSeq: rev.board.seq,
+            alightingStopID: rev.alight.stop.id,
+            alightingStopName: rev.alight.stop.nameZh,
+            alightingStopSeq: rev.alight.seq,
+            alightingLat: rev.alight.stop.lat,
+            alightingLng: rev.alight.stop.lng,
+            transferLeg: nil,
+            alwaysPin: alwaysPin
+        )
+    }
+
+    private func resolveReverseSingleLeg(
+        route: BusRouteRecord,
+        board: RouteStopOption,
+        alight: RouteStopOption?,
+        destFallbackPoint: GeoPoint?
+    ) -> ReversedLegResult? {
+        guard let targetBoardAnchor = alight?.stop.point ?? destFallbackPoint else {
+            return nil
+        }
+        let targetAlightAnchor = board.stop.point
+
+        // 1. Try opposite bound (O <-> I) of same route number
+        let siblingRoutes = fetchRoutesByNumber(route.routeNo)
+        let oppositeCandidates = siblingRoutes.filter { candidate in
+            guard candidate.routeKey != route.routeKey else { return false }
+            let kmbOpp = (route.boundKMB != nil && candidate.boundKMB != nil && route.boundKMB != candidate.boundKMB)
+            let ctbOpp = (route.boundCTB != nil && candidate.boundCTB != nil && route.boundCTB != candidate.boundCTB)
+            return kmbOpp || ctbOpp
+        }.sorted { lhs, rhs in
+            let lMatch = (lhs.serviceType == route.serviceType)
+            let rMatch = (rhs.serviceType == route.serviceType)
+            if lMatch != rMatch { return lMatch }
+            return lhs.serviceType < rhs.serviceType
+        }
+
+        for opp in oppositeCandidates {
+            let oppStops = stopsForRoute(opp)
+            if let matched = matchReverseStops(
+                in: oppStops,
+                minBoardSeq: 1,
+                boardAnchor: targetBoardAnchor,
+                alightAnchor: targetAlightAnchor
+            ) {
+                return ReversedLegResult(route: opp, board: matched.board, alight: matched.alight)
+            }
+        }
+
+        // 2. Fallback: Circular route check (same routeKey, downstream seq >= alightSeq returning near origin)
+        let sameStops = stopsForRoute(route)
+        let minCircularSeq = alight?.seq ?? board.seq
+        if let matched = matchReverseStops(
+            in: sameStops,
+            minBoardSeq: minCircularSeq,
+            boardAnchor: targetBoardAnchor,
+            alightAnchor: targetAlightAnchor
+        ) {
+            return ReversedLegResult(route: route, board: matched.board, alight: matched.alight)
+        }
+
+        // 3. One-way express route (no valid reverse)
+        return nil
+    }
+
+    private func matchReverseStops(
+        in stops: [RouteStopOption],
+        minBoardSeq: Int,
+        boardAnchor: GeoPoint,
+        alightAnchor: GeoPoint
+    ) -> (board: RouteStopOption, alight: RouteStopOption)? {
+        let boardPool = stops.filter { $0.seq >= minBoardSeq }
+        guard let bestBoard = boardPool.min(by: {
+            boardAnchor.distanceMeters(to: $0.stop.point) < boardAnchor.distanceMeters(to: $1.stop.point)
+        }), boardAnchor.distanceMeters(to: bestBoard.stop.point) <= 350.0 else {
+            return nil
+        }
+
+        let alightPool = stops.filter { $0.seq > bestBoard.seq }
+        guard let bestAlight = alightPool.min(by: {
+            alightAnchor.distanceMeters(to: $0.stop.point) < alightAnchor.distanceMeters(to: $1.stop.point)
+        }), alightAnchor.distanceMeters(to: bestAlight.stop.point) <= 350.0 else {
+            return nil
+        }
+
+        return (bestBoard, bestAlight)
+    }
+
+    private func fetchRoutesByNumber(_ routeNo: String) -> [BusRouteRecord] {
+        guard let db = openReadOnlyDatabase() else { return [] }
+        defer { sqlite3_close(db) }
+
+        let sql = "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE UPPER(route_no) = UPPER(?);"
+        var stmt: OpaquePointer?
+        var results: [BusRouteRecord] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, routeNo, -1, sqliteTransient)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                results.append(parseRoute(stmt: stmt))
+            }
+        }
+        sqlite3_finalize(stmt)
+        return results
+    }
+
+    private func suggestReverseDestinationID(
+        outboundDest: SavedDestination?,
+        outboundOriginPoint: GeoPoint,
+        allDestinations: [SavedDestination]
+    ) -> UUID? {
+        guard let outboundDest else { return nil }
+        if !outboundDest.isHome {
+            return allDestinations.first(where: { $0.isHome })?.id
+        } else {
+            let others = allDestinations.filter { $0.id != outboundDest.id }
+            return others.min(by: {
+                outboundOriginPoint.distanceMeters(to: $0.coordinate) < outboundOriginPoint.distanceMeters(to: $1.coordinate)
+            })?.id
+        }
+    }
 
     // MARK: - Pure Local SQLite Search for Pinned Routes
     func routeRecord(forKey routeKey: String) -> BusRouteRecord? {

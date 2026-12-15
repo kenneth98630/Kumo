@@ -8,9 +8,10 @@ struct SmallRadarWidgetView: View {
 
     var body: some View {
         if let top = entry.snapshot.candidates.first {
-            let split = top.splitArrivals(at: entry.date)
-            let primary = split.catchable.first
-            let secondary = split.catchable.dropFirst().first
+            let disp = top.displayArrivals(at: entry.date)
+            let primary = disp.primary
+            let secondary = disp.secondary.first
+            let missedFirst = disp.missedFirst
 
             VStack(alignment: .leading, spacing: 5) {
                 // Top Row: Tappable Destination Switcher Pill | Instant Refresh Button
@@ -89,10 +90,10 @@ struct SmallRadarWidgetView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
 
-                    Text(subtitleText(for: top))
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                    Text(subtitleText(for: top, missedFirst: missedFirst))
+                        .font(.system(size: 10, weight: missedFirst != nil ? .semibold : .medium, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(tokens.textSecondary)
+                        .foregroundStyle(missedFirst != nil ? tokens.statusWarning : tokens.textSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
@@ -107,7 +108,7 @@ struct SmallRadarWidgetView: View {
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
-                            .foregroundStyle(mins <= 2 ? tokens.statusWarning : tokens.textPrimary)
+                            .foregroundStyle((disp.allMissed || mins <= 2) ? tokens.statusWarning : tokens.textPrimary)
                             .layoutPriority(1)
                         if mins > 0 {
                             Text("分")
@@ -165,7 +166,10 @@ struct SmallRadarWidgetView: View {
         .buttonStyle(.plain)
     }
 
-    private func subtitleText(for candidate: RadarCandidate) -> String {
+    private func subtitleText(for candidate: RadarCandidate, missedFirst: BusArrival?) -> String {
+        if let missed = missedFirst {
+            return "前\(missed.minutesFrom(entry.date))分趕不上"
+        }
         if candidate.isFarPinned {
             return String(format: "距站 %.1f km", candidate.walkToStopMeters / 1000.0)
         } else if let transfer = candidate.transfer {

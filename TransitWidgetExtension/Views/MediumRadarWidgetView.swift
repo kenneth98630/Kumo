@@ -84,9 +84,10 @@ struct MediumRadarWidgetView: View {
     }
 
     private func rowView(for candidate: RadarCandidate) -> some View {
-        let split = candidate.splitArrivals(at: entry.date)
-        let primary = split.catchable.first
-        let secondary = split.catchable.dropFirst().first
+        let disp = candidate.displayArrivals(at: entry.date)
+        let primary = disp.primary
+        let secondary = disp.secondary.first
+        let missedFirst = disp.missedFirst
 
         return HStack(spacing: 8) {
             // Column 1: Fixed-width Route Pill
@@ -113,7 +114,14 @@ struct MediumRadarWidgetView: View {
                         .minimumScaleFactor(0.8)
                 }
 
-                if candidate.isTransferRelay {
+                if let missed = missedFirst {
+                    Text("前\(missed.minutesFrom(entry.date))分趕不上 · 步行 \(candidate.walkToStopMinutes) 分")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.statusWarning)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                } else if candidate.isTransferRelay {
                     Text("轉乘續程 · 步行 \(candidate.walkToStopMinutes) 分")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .monospacedDigit()
@@ -161,7 +169,7 @@ struct MediumRadarWidgetView: View {
                     Text(mins == 0 ? "即將" : "\(mins)分")
                         .font(.system(.subheadline, design: .rounded, weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(mins <= 2 ? tokens.statusWarning : tokens.textPrimary)
+                        .foregroundStyle((disp.allMissed || mins <= 2) ? tokens.statusWarning : tokens.textPrimary)
 
                     if let secondary {
                         Text("/ \(secondary.minutesFrom(entry.date))分")

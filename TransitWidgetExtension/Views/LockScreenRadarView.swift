@@ -10,9 +10,10 @@ struct LockScreenRadarView: View {
         let prefix = entry.snapshot.destination?.lockScreenEmoji ?? "📍"
 
         if let top = entry.snapshot.candidates.first {
-            let split = top.splitArrivals(at: entry.date)
-            let primary = split.catchable.first
-            let secondary = split.catchable.dropFirst().first
+            let disp = top.displayArrivals(at: entry.date)
+            let primary = disp.primary
+            let secondary = disp.secondary.first
+            let missedFirst = disp.missedFirst
 
             VStack(alignment: .leading, spacing: 3) {
                 // Line 1 (Bold): Destination Icon (+ ★ if pinned) + Route (or Leg1->Leg2) · Stop Name
@@ -22,8 +23,8 @@ struct LockScreenRadarView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
 
-                // Line 2 (Monospaced): ETA1 / ETA2 · Walk or Distance
-                Text(etaLine(for: top, primary: primary, secondary: secondary))
+                // Line 2 (Monospaced): ETA / Missed alert · Walk or Distance
+                Text(etaLine(for: top, primary: primary, secondary: secondary, missedFirst: missedFirst, allMissed: disp.allMissed))
                     .font(.system(.caption, design: .rounded, weight: .medium))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -51,14 +52,31 @@ struct LockScreenRadarView: View {
         return candidate.routeNo
     }
 
-    private func etaLine(for candidate: RadarCandidate, primary: BusArrival?, secondary: BusArrival?) -> String {
+    private func etaLine(
+        for candidate: RadarCandidate,
+        primary: BusArrival?,
+        secondary: BusArrival?,
+        missedFirst: BusArrival?,
+        allMissed: Bool
+    ) -> String {
         let distPart: String
         if candidate.isTransferRelay {
             distPart = "轉乘續程"
         } else if candidate.isFarPinned {
             distPart = String(format: "距%.1fkm", candidate.walkToStopMeters / 1000.0)
         } else {
-            distPart = "步行\(candidate.walkToStopMinutes)分"
+            distPart = "步\(candidate.walkToStopMinutes)分"
+        }
+
+        if let missed = missedFirst {
+            let mMin = missed.minutesFrom(entry.date)
+            if allMissed {
+                return "前\(mMin)分趕不上 · \(distPart)"
+            }
+            if let primary {
+                let pText = primary.minutesFrom(entry.date) == 0 ? "即將" : "\(primary.minutesFrom(entry.date))分"
+                return "\(pText) 前\(mMin)分趕不上 · \(distPart)"
+            }
         }
 
         if let primary {

@@ -12,6 +12,7 @@ enum AppConstants {
 
     /// Official DATA.GOV.HK real-time ETA endpoints (free, no API key)
     static let kmbETABaseURL = "https://data.etabus.gov.hk/v1/transport/kmb/eta"
+    static let kmbStopETABaseURL = "https://data.etabus.gov.hk/v1/transport/kmb/stop-eta"
     static let ctbETABaseURL = "https://rt.data.gov.hk/v2/transport/citybus/eta/CTB"
 
     /// Default walking assumptions

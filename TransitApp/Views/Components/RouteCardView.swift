@@ -7,10 +7,10 @@ struct RouteCardView: View {
     let isHero: Bool
 
     var body: some View {
-        let split = candidate.splitArrivals(at: now)
-        let primary = split.catchable.first
-        let secondary = Array(split.catchable.dropFirst().prefix(2))
-        let missedFirst = split.missed.first
+        let disp = candidate.displayArrivals(at: now)
+        let primary = disp.primary
+        let secondary = disp.secondary
+        let missedFirst = disp.missedFirst
         let totalMins = Int(round(candidate.estimatedTotalMinutes(at: now)))
 
         VStack(alignment: .leading, spacing: isHero ? 12 : 8) {
@@ -90,11 +90,11 @@ struct RouteCardView: View {
                         }
 
                         if let missed = missedFirst {
-                            Text("\(missed.minutesFrom(now))分(趕不上)")
-                                .font(.system(size: 11, weight: .medium, design: .rounded))
+                            Text("前\(missed.minutesFrom(now))分趕不上")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
-                                .strikethrough()
-                                .foregroundStyle(tokens.textMuted)
+                                .strikethrough(!disp.allMissed)
+                                .foregroundStyle(disp.allMissed ? tokens.statusWarning : tokens.textMuted)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
@@ -157,7 +157,7 @@ struct RouteCardView: View {
                                 .font(.system(size: isHero ? 32 : 24, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .contentTransition(.numericText())
-                                .foregroundStyle(etaHighlightColor(minutes: mins))
+                                .foregroundStyle(disp.allMissed ? tokens.statusWarning : etaHighlightColor(minutes: mins))
                             if mins > 0 {
                                 Text("分")
                                     .font(.system(size: isHero ? 14 : 12, weight: .semibold, design: .rounded))

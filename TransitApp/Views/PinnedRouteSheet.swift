@@ -4,6 +4,7 @@ struct PinnedRouteSheet: View {
     @ObservedObject var viewModel: RadarViewModel
     let tokens: ThemeTokens
     var startInAddMode: Bool = false
+    var quickPinItem: NearbyRouteItem? = nil
 
     @Environment(\.dismiss) private var dismiss
 
@@ -20,6 +21,7 @@ struct PinnedRouteSheet: View {
     @State private var editingPinnedID: UUID? = nil
     @State private var selectedDestID: UUID?
     @State private var alwaysPin: Bool = false
+    @State private var autoCreateReverse: Bool = true
 
     // Leg 1 state
     @State private var routeQuery: String = ""
@@ -40,12 +42,18 @@ struct PinnedRouteSheet: View {
     @State private var leg2Alight: RouteStopOption? = nil
     @State private var leg2StopFilter: String = ""
 
-    init(viewModel: RadarViewModel, tokens: ThemeTokens, startInAddMode: Bool = false) {
+    init(
+        viewModel: RadarViewModel,
+        tokens: ThemeTokens,
+        startInAddMode: Bool = false,
+        quickPinItem: NearbyRouteItem? = nil
+    ) {
         self.viewModel = viewModel
         self.tokens = tokens
         self.startInAddMode = startInAddMode
-        let openAdd = startInAddMode || viewModel.pinnedRoutes.isEmpty
-        _step = State(initialValue: openAdd ? .pickLeg1Route : .list)
+        self.quickPinItem = quickPinItem
+        let openAdd = quickPinItem != nil || startInAddMode || viewModel.pinnedRoutes.isEmpty
+        _step = State(initialValue: quickPinItem != nil ? .pickLeg1Alighting : (openAdd ? .pickLeg1Route : .list))
         _selectedDestID = State(initialValue: viewModel.activeDestinationResolution.destination?.id)
     }
 
@@ -82,7 +90,13 @@ struct PinnedRouteSheet: View {
             }
         }
         .onAppear {
-            if step == .pickLeg1Route {
+            if let quick = quickPinItem, leg1Route == nil {
+                leg1Route = quick.route
+                leg1Stops = BusIndexStore.shared.stopsForRoute(quick.route)
+                leg1Board = leg1Stops.first(where: { $0.stop.id == quick.boardingStop.id }) ?? leg1Stops.first
+                preselectBestLeg1AlightIfNeeded()
+                step = .pickLeg1Alighting
+            } else if step == .pickLeg1Route {
                 loadLeg1Routes()
             }
         }
@@ -428,6 +442,10 @@ struct PinnedRouteSheet: View {
                     }
 
                     alwaysPinCard
+
+                    if editingPinnedID == nil, let revPreview = computeReversePreview(includeTransfer: false) {
+                        reversePreviewCard(revPreview)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
@@ -613,6 +631,10 @@ struct PinnedRouteSheet: View {
                     }
 
                     alwaysPinCard
+
+                    if editingPinnedID == nil, let revPreview = computeReversePreview(includeTransfer: true) {
+                        reversePreviewCard(revPreview)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
@@ -648,6 +670,51 @@ struct PinnedRouteSheet: View {
                 }
             }
         }
+    }
+
+    private func computeReversePreview(includeTransfer: Bool) -> PinnedRoute? {
+        guard let r1 = leg1Route, let b1 = leg1Board else { return nil }
+        return BusIndexStore.shared.findReversePinnedRoute(
+            leg1Route: r1,
+            leg1Board: b1,
+            leg1Alight: leg1Alight,
+            leg2Route: includeTransfer ? leg2Route : nil,
+            leg2Board: includeTransfer ? leg2Board : nil,
+            leg2Alight: includeTransfer ? leg2Alight : nil,
+            outboundDestID: selectedDestID,
+            allDestinations: viewModel.destinations,
+            alwaysPin: alwaysPin
+        )
+    }
+
+    private func reversePreviewCard(_ reverse: PinnedRoute) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: $autoCreateReverse) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("同時自動建立返程常用線")
+                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                        .foregroundStyle(tokens.textPrimary)
+                    Text(reverseSummaryText(reverse))
+                        .font(.system(.caption2, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textSecondary)
+                        .lineLimit(2)
+                }
+            }
+            .tint(tokens.isDark ? Color(hex: 0x4ADE80) : tokens.accentSkyDeep)
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).fill(tokens.cardSurface))
+        .overlay(RoundedRectangle(cornerRadius: ThemeTokens.controlRadius, style: .continuous).strokeBorder(tokens.borderStrong, lineWidth: 1))
+    }
+
+    private func reverseSummaryText(_ reverse: PinnedRoute) -> String {
+        let destName = destinationLabel(for: reverse.destinationID)
+        if let leg2 = reverse.transferLeg {
+            return "\(reverse.routeNo)→\(leg2.routeNo)（\(reverse.boardingStopName) 轉 \(leg2.boardingStopName) · 綁定：\(destName)）"
+        }
+        let alight = reverse.alightingStopName ?? ""
+        return "\(reverse.routeNo) 返程（\(reverse.boardingStopName) → \(alight) · 綁定：\(destName)）"
     }
 
     private var alwaysPinCard: some View {
@@ -1042,6 +1109,10 @@ struct PinnedRouteSheet: View {
             alwaysPin: alwaysPin
         )
         viewModel.upsertPinnedRoute(pinned)
+        if editingPinnedID == nil && autoCreateReverse,
+           let reversePinned = computeReversePreview(includeTransfer: includeTransfer) {
+            viewModel.upsertPinnedRoute(reversePinned)
+        }
         resetEditor()
         step = .list
         dismiss()

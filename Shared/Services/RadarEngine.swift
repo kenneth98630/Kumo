@@ -59,6 +59,8 @@ final class RadarEngine {
             }
         }
 
+        let walkSpeed = prefs.walkingPace.metersPerMinute
+
         guard let destination = resolvedDest.destination else {
             // Even without a destination, still render any global `alwaysPin` routes if configured
             if !activePinned.isEmpty {
@@ -66,6 +68,7 @@ final class RadarEngine {
                     activePinned,
                     userPoint: currentPoint,
                     destination: nil,
+                    walkSpeed: walkSpeed,
                     now: now
                 )
                 let snap = RadarSnapshot(
@@ -120,6 +123,7 @@ final class RadarEngine {
                     activePinned,
                     userPoint: nil,
                     destination: destination,
+                    walkSpeed: walkSpeed,
                     now: now
                 )
                 let snap = RadarSnapshot(
@@ -258,6 +262,7 @@ final class RadarEngine {
             activePinned,
             userPoint: userPoint,
             destination: destination,
+            walkSpeed: walkSpeed,
             now: now
         )
 
@@ -284,7 +289,9 @@ final class RadarEngine {
                         estimatedRideMinutes: rideMins,
                         arrivals: arrivals,
                         transfer: nil,
-                        isPinned: false
+                        isPinned: false,
+                        isTransferRelay: false,
+                        walkSpeedMetersPerMinute: walkSpeed
                     )
                 }
             }
@@ -302,7 +309,7 @@ final class RadarEngine {
                         stopsBetween: tMatch.secondStopsBetween,
                         totalStops: tMatch.secondTotalRouteStops
                     )
-                    let transferWalkMin = max(0.0, (tMatch.transferWalkMeters * AppConstants.detourMultiplier) / AppConstants.walkingSpeedMetersPerMinute)
+                    let transferWalkMin = max(0.0, (tMatch.transferWalkMeters * AppConstants.detourMultiplier) / walkSpeed)
                     let transferWaitBuffer = 6.0
                     let totalRide = ride1 + transferWalkMin + transferWaitBuffer + ride2
 
@@ -329,7 +336,9 @@ final class RadarEngine {
                         estimatedRideMinutes: totalRide,
                         arrivals: arrivals,
                         transfer: transferInfo,
-                        isPinned: false
+                        isPinned: false,
+                        isTransferRelay: false,
+                        walkSpeedMetersPerMinute: walkSpeed
                     )
                 }
             }
@@ -402,6 +411,7 @@ final class RadarEngine {
         _ pinnedRoutes: [PinnedRoute],
         userPoint: GeoPoint?,
         destination: SavedDestination?,
+        walkSpeed: Double,
         now: Date
     ) async -> [RadarCandidate] {
         guard !pinnedRoutes.isEmpty else { return [] }
@@ -436,7 +446,8 @@ final class RadarEngine {
                             arrivals: leg2Arrivals,
                             transfer: nil,
                             isPinned: true,
-                            isTransferRelay: true
+                            isTransferRelay: true,
+                            walkSpeedMetersPerMinute: walkSpeed
                         )
                     }
 
@@ -453,7 +464,7 @@ final class RadarEngine {
                         let ride1 = max(4.0, (leg1Dist * 1.25) / 360.0)
 
                         let transferWalk = leg1End.distanceMeters(to: leg2.boardingPoint)
-                        let transferWalkMin = (transferWalk * AppConstants.detourMultiplier) / AppConstants.walkingSpeedMetersPerMinute
+                        let transferWalkMin = (transferWalk * AppConstants.detourMultiplier) / walkSpeed
 
                         let leg2End = leg2.alightingPoint ?? destination?.coordinate
                         let leg2Dist = leg2End.map { leg2.boardingPoint.distanceMeters(to: $0) } ?? 4000.0
@@ -488,7 +499,8 @@ final class RadarEngine {
                             arrivals: leg1Arrivals,
                             transfer: transferInfo,
                             isPinned: true,
-                            isTransferRelay: false
+                            isTransferRelay: false,
+                            walkSpeedMetersPerMinute: walkSpeed
                         )
                     }
 
@@ -524,7 +536,8 @@ final class RadarEngine {
                         arrivals: arrivals,
                         transfer: nil,
                         isPinned: true,
-                        isTransferRelay: false
+                        isTransferRelay: false,
+                        walkSpeedMetersPerMinute: walkSpeed
                     )
                 }
             }

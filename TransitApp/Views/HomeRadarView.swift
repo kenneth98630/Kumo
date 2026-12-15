@@ -1,14 +1,22 @@
 import SwiftUI
 import UIKit
 
+private enum MainTab {
+    case radar
+    case nearby
+}
+
 struct HomeRadarView: View {
     @ObservedObject var viewModel: RadarViewModel
+    @StateObject private var nearbyVM = NearbyBusViewModel()
     @Environment(\.colorScheme) private var systemScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var activeTab: MainTab = .radar
     @State private var showSettings = false
     @State private var showDestinationPicker = false
     @State private var showPinnedRoutes = false
+    @State private var quickPinFromNearby: NearbyRouteItem? = nil
     @State private var editingDestination: SavedDestination? = nil
     @State private var syncCodeCopied: Bool = false
 
@@ -37,13 +45,35 @@ struct HomeRadarView: View {
                         showDestinationPicker = true
                     },
                     onRefresh: {
-                        Task { await viewModel.refreshRadar(triggerHaptic: true) }
+                        if activeTab == .radar {
+                            Task { await viewModel.refreshRadar(triggerHaptic: true) }
+                        } else {
+                            Task { await nearbyVM.loadIfNeeded(force: true) }
+                        }
                     },
                     onToggleTheme: { viewModel.cycleThemeQuickly() },
                     onOpenSettings: { showSettings = true }
                 )
 
-                mainContent(activeDestination: resolvedDest.destination)
+                if activeTab == .radar {
+                    mainContent(activeDestination: resolvedDest.destination)
+                } else {
+                    NearbyBusView(
+                        nearbyVM: nearbyVM,
+                        radarVM: viewModel,
+                        tokens: tokens
+                    ) { item in
+                        quickPinFromNearby = item
+                        showPinnedRoutes = true
+                    }
+                }
+            }
+
+            // Floating Bottom Segmented Pill (Radar / Nearby)
+            VStack {
+                Spacer()
+                floatingBottomSwitcher
+                    .padding(.bottom, 12)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: tokens.isDark)
@@ -75,10 +105,13 @@ struct HomeRadarView: View {
             .presentationDetents([.large])
             .presentationCornerRadius(ThemeTokens.sheetRadius)
         }
-        .sheet(isPresented: $showPinnedRoutes) {
+        .sheet(isPresented: $showPinnedRoutes, onDismiss: {
+            quickPinFromNearby = nil
+        }) {
             PinnedRouteSheet(
                 viewModel: viewModel,
-                tokens: tokens
+                tokens: tokens,
+                quickPinItem: quickPinFromNearby
             )
             .presentationDetents([.large])
             .presentationCornerRadius(ThemeTokens.sheetRadius)
@@ -198,7 +231,7 @@ struct HomeRadarView: View {
 
                     footerStatusLine(snapshot: snapshot)
                         .padding(.top, 10)
-                        .padding(.bottom, 24)
+                        .padding(.bottom, 86)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
@@ -271,6 +304,55 @@ struct HomeRadarView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var floatingBottomSwitcher: some View {
+        HStack(spacing: 4) {
+            tabPillButton(tab: .radar, title: "雷達", icon: "dot.radiowaves.left.and.right")
+            tabPillButton(tab: .nearby, title: "附近", icon: "bus.fill")
+        }
+        .padding(5)
+        .background(
+            Capsule()
+                .fill(tokens.cardSurface.opacity(0.95))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(tokens.borderStrong, lineWidth: 1)
+        )
+        .shadow(color: tokens.shadowColor, radius: 14, x: 0, y: 6)
+    }
+
+    private func tabPillButton(tab: MainTab, title: String, icon: String) -> some View {
+        let selected = activeTab == tab
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if reduceMotion {
+                activeTab = tab
+            } else {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    activeTab = tab
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(.subheadline, design: .rounded, weight: .semibold))
+            }
+            .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textSecondary)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 9)
+            .background(
+                Capsule().fill(
+                    selected
+                        ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                        : Color.clear
+                )
+            )
+        }
+        .buttonStyle(.plain)
     }
 
     private func copyWidgetSyncCode() {

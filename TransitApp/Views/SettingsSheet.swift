@@ -236,6 +236,46 @@ struct SettingsSheet: View {
                                 Divider().overlay(tokens.border)
 
                                 VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text("步行速度（計算趕不趕得上）")
+                                            .font(.system(.subheadline, design: .rounded, weight: .medium))
+                                            .foregroundStyle(tokens.textPrimary)
+                                        Spacer()
+                                        Text("\(Int(viewModel.preferences.walkingPace.metersPerMinute)) m/分")
+                                            .font(.system(.caption, design: .rounded, weight: .semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(tokens.textMuted)
+                                    }
+
+                                    HStack(spacing: 6) {
+                                        ForEach(WalkingPace.allCases) { pace in
+                                            let selected = viewModel.preferences.walkingPace == pace
+                                            Button {
+                                                viewModel.preferences.walkingPace = pace
+                                                viewModel.persistPreferences(reloadWidgets: true)
+                                                Task { await viewModel.refreshRadar() }
+                                            } label: {
+                                                Text(pace.displayName)
+                                                    .font(.system(.caption, design: .rounded, weight: .semibold))
+                                                    .foregroundStyle(selected ? tokens.primaryButtonText : tokens.textSecondary)
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 8)
+                                                    .background(
+                                                        Capsule().fill(
+                                                            selected
+                                                                ? (tokens.isDark ? Color(hex: 0xF2F3F5) : tokens.accentSky)
+                                                                : tokens.controlSurface
+                                                        )
+                                                    )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+
+                                Divider().overlay(tokens.border)
+
+                                VStack(alignment: .leading, spacing: 8) {
                                     Text("排序邏輯")
                                         .font(.system(.subheadline, design: .rounded, weight: .medium))
                                         .foregroundStyle(tokens.textPrimary)

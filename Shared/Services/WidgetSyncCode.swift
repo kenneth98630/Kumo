@@ -9,6 +9,7 @@ struct KumoSyncPayload: Codable {
     let s: SortStrategy         // sortStrategy
     let b: [String]             // blockedRoutes
     let a: UUID?                // activeDestinationID
+    let w: WalkingPace?         // walkingPace (Optional for v0.5.0 KUMO1 backward compatibility)
 }
 
 enum WidgetSyncCode {
@@ -26,7 +27,8 @@ enum WidgetSyncCode {
             r: preferences.walkRadiusMeters,
             s: preferences.sortStrategy,
             b: preferences.blockedRoutes,
-            a: preferences.activeDestinationID
+            a: preferences.activeDestinationID,
+            w: preferences.walkingPace
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

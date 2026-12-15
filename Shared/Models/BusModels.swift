@@ -220,14 +220,58 @@ enum SortStrategy: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum WalkingPace: String, Codable, CaseIterable, Identifiable {
+    case slow
+    case normal
+    case fast
+
+    var id: String { rawValue }
+
+    var metersPerMinute: Double {
+        switch self {
+        case .slow: return 65.0
+        case .normal: return 75.0
+        case .fast: return 90.0
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .slow: return "慢走"
+        case .normal: return "正常"
+        case .fast: return "快步"
+        }
+    }
+}
+
 struct UserPreferences: Codable, Equatable {
     var theme: AppThemePreference = .system
     var walkRadiusMeters: Double = AppConstants.defaultWalkRadiusMeters
+    var walkingPace: WalkingPace = .normal
     var autoSwitchByTime: Bool = true
     var homeSwitchHour: Int = 17 // After 17:00 default to Home; morning 06:00-16:59 default to Work if set
     var blockedRoutes: [String] = []
     var sortStrategy: SortStrategy = .fastestHome
     var activeDestinationID: UUID? = nil
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case theme, walkRadiusMeters, walkingPace, autoSwitchByTime
+        case homeSwitchHour, blockedRoutes, sortStrategy, activeDestinationID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try c.decodeIfPresent(AppThemePreference.self, forKey: .theme) ?? .system
+        walkRadiusMeters = try c.decodeIfPresent(Double.self, forKey: .walkRadiusMeters) ?? AppConstants.defaultWalkRadiusMeters
+        walkingPace = try c.decodeIfPresent(WalkingPace.self, forKey: .walkingPace) ?? .normal
+        autoSwitchByTime = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchByTime) ?? true
+        homeSwitchHour = try c.decodeIfPresent(Int.self, forKey: .homeSwitchHour) ?? 17
+        blockedRoutes = try c.decodeIfPresent([String].self, forKey: .blockedRoutes) ?? []
+        sortStrategy = try c.decodeIfPresent(SortStrategy.self, forKey: .sortStrategy) ?? .fastestHome
+        activeDestinationID = try c.decodeIfPresent(UUID.self, forKey: .activeDestinationID)
+    }
 }
 
 struct BusStopRecord: Codable, Hashable {
@@ -325,6 +369,7 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
     let transfer: TransferLegInfo?
     let isPinned: Bool
     let isTransferRelay: Bool
+    let walkSpeedMetersPerMinute: Double
 
     /// True when a pinned route is shown from far away (> 1 km, e.g. `alwaysPin == true`).
     /// Prevents marking all ETAs as "missed" and displays distance in km instead of walk minutes.
@@ -348,7 +393,8 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         arrivals: [BusArrival],
         transfer: TransferLegInfo? = nil,
         isPinned: Bool = false,
-        isTransferRelay: Bool = false
+        isTransferRelay: Bool = false,
+        walkSpeedMetersPerMinute: Double = AppConstants.walkingSpeedMetersPerMinute
     ) {
         self.routeKey = routeKey
         self.routeNo = routeNo
@@ -366,6 +412,7 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         self.transfer = transfer
         self.isPinned = isPinned
         self.isTransferRelay = isTransferRelay
+        self.walkSpeedMetersPerMinute = walkSpeedMetersPerMinute
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -373,6 +420,7 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         case boardingStopID, boardingStopName, alightingStopID, alightingStopName
         case walkToStopMeters, walkFromStopMeters, stopsBetween
         case estimatedRideMinutes, arrivals, transfer, isPinned, isTransferRelay
+        case walkSpeedMetersPerMinute
     }
 
     init(from decoder: Decoder) throws {
@@ -393,16 +441,19 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         transfer = try c.decodeIfPresent(TransferLegInfo.self, forKey: .transfer)
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         isTransferRelay = try c.decodeIfPresent(Bool.self, forKey: .isTransferRelay) ?? false
+        walkSpeedMetersPerMinute = try c.decodeIfPresent(Double.self, forKey: .walkSpeedMetersPerMinute) ?? AppConstants.walkingSpeedMetersPerMinute
     }
 
     var walkToStopMinutes: Int {
         let adjusted = walkToStopMeters * AppConstants.detourMultiplier
-        return max(1, Int(ceil(adjusted / AppConstants.walkingSpeedMetersPerMinute)))
+        let speed = max(40.0, walkSpeedMetersPerMinute)
+        return max(1, Int(ceil(adjusted / speed)))
     }
 
     var walkFromStopMinutes: Int {
         let adjusted = walkFromStopMeters * AppConstants.detourMultiplier
-        return max(1, Int(ceil(adjusted / AppConstants.walkingSpeedMetersPerMinute)))
+        let speed = max(40.0, walkSpeedMetersPerMinute)
+        return max(1, Int(ceil(adjusted / speed)))
     }
 
     /// Returns arrivals split into missed (ETA < walk time) and catchable (ETA >= walk time).
@@ -422,6 +473,31 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
             }
         }
         return (missed, catchable)
+    }
+
+    /// Unified display helper for both Main App and Widgets:
+    /// - Promotes the first catchable bus (`ETA >= walkMinutes`) as `primary` and surfaces `missedFirst` as an alert.
+    /// - Extreme-case fallback: if ALL returned ETAs are `< walkMinutes`, still shows the latest/imminent arrival
+    ///   as `primary` with `allMissed = true` (never blank or `--`).
+    func displayArrivals(at now: Date) -> (primary: BusArrival?, secondary: [BusArrival], missedFirst: BusArrival?, allMissed: Bool) {
+        let split = splitArrivals(at: now)
+        if let firstCatchable = split.catchable.first {
+            return (
+                primary: firstCatchable,
+                secondary: Array(split.catchable.dropFirst().prefix(2)),
+                missedFirst: split.missed.first,
+                allMissed: false
+            )
+        }
+        if let fallback = split.missed.first {
+            return (
+                primary: fallback,
+                secondary: Array(split.missed.dropFirst().prefix(2)),
+                missedFirst: fallback,
+                allMissed: true
+            )
+        }
+        return (nil, [], nil, false)
     }
 
     func primaryCatchableArrival(at now: Date) -> BusArrival? {

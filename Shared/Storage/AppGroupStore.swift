@@ -135,6 +135,7 @@ final class AppGroupStore {
         prefs.walkRadiusMeters = payload.r
         prefs.sortStrategy = payload.s
         prefs.blockedRoutes = payload.b
+        prefs.walkingPace = payload.w ?? .normal
         prefs.activeDestinationID = payload.a ?? payload.d.first?.id
         prefs.autoSwitchByTime = false
         savePreferences(prefs, source: "SyncCode")
