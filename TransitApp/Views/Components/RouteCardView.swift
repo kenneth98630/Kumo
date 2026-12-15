@@ -17,12 +17,12 @@ struct RouteCardView: View {
             HStack(alignment: .center, spacing: 10) {
                 // Left: Route Badge + Boarding Stop Info
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         OperatorBadge(
                             routeNo: candidate.routeNo,
                             operatorKind: candidate.operatorKind,
                             tokens: tokens,
-                            compact: !isHero
+                            compact: !isHero || candidate.transfer != nil
                         )
 
                         if let transfer = candidate.transfer {
@@ -106,16 +106,6 @@ struct RouteCardView: View {
                                 )
                                 .fixedSize()
                         }
-
-                        if let missed = missedFirst {
-                            Text("前\(missed.minutesFrom(now))分趕不上")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .strikethrough(!disp.allMissed)
-                                .foregroundStyle(disp.allMissed ? tokens.statusWarning : tokens.textMuted)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
                     }
 
                     Text(stopHeadline)
@@ -159,11 +149,24 @@ struct RouteCardView: View {
                     .foregroundStyle(tokens.textSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+
+                    if let missed = missedFirst {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.badge.exclamationmark")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("前 \(missed.minutesFrom(now)) 分趕不上")
+                                .strikethrough(!disp.allMissed)
+                        }
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(disp.allMissed ? tokens.statusWarning : tokens.textMuted)
+                        .lineLimit(1)
+                    }
                 }
 
                 Spacer(minLength: 8)
 
-                // Right: Primary Catchable ETA + Next 2 ETAs (Protected with layoutPriority(1))
+                // Right: Primary Catchable ETA + Next 2 ETAs (Protected against wrapping)
                 VStack(alignment: .trailing, spacing: 4) {
                     if let primary {
                         let mins = primary.minutesFrom(now)
@@ -174,14 +177,17 @@ struct RouteCardView: View {
                             Text(mins == 0 ? "即將" : "\(mins)")
                                 .font(.system(size: isHero ? 32 : 24, weight: .bold, design: .rounded))
                                 .monospacedDigit()
+                                .lineLimit(1)
                                 .contentTransition(.numericText())
                                 .foregroundStyle(disp.allMissed ? tokens.statusWarning : etaHighlightColor(minutes: mins))
                             if mins > 0 {
                                 Text("分")
                                     .font(.system(size: isHero ? 14 : 12, weight: .semibold, design: .rounded))
+                                    .lineLimit(1)
                                     .foregroundStyle(tokens.textSecondary)
                             }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
 
                         if !secondary.isEmpty {
                             HStack(spacing: 4) {
@@ -201,13 +207,18 @@ struct RouteCardView: View {
                                 }
                             }
                             .font(.system(.caption, design: .rounded, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     } else {
                         Text("暫無班次")
                             .font(.system(.subheadline, design: .rounded, weight: .semibold))
                             .foregroundStyle(tokens.textMuted)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
             }
 

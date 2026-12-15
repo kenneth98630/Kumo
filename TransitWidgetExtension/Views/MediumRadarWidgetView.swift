@@ -189,6 +189,7 @@ struct MediumRadarWidgetView: View {
                         .foregroundStyle(tokens.textMuted)
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
         }
         .padding(.vertical, 2)

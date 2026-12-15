@@ -107,6 +107,8 @@ struct SmallRadarWidgetView: View {
                         Text(mins == 0 ? "即將" : "\(mins)")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .contentTransition(.numericText())
                             .foregroundStyle((disp.allMissed || mins <= 2) ? tokens.statusWarning : tokens.textPrimary)
                             .layoutPriority(1)
