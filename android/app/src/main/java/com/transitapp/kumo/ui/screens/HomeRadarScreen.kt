@@ -36,7 +36,7 @@ import java.util.Date
 import java.util.Locale
 
 private enum class MainTab(val label: String) {
-    RADAR("雷達"),
+    RADAR("通勤"),
     NEARBY("附近")
 }
 

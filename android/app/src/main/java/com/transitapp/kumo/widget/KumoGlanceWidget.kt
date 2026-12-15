@@ -220,11 +220,12 @@ private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, n
                 style = TextStyle(color = ColorProvider(colors.textPrimary), fontSize = 12.sp, fontWeight = FontWeight.Medium),
                 maxLines = 1
             )
+            val farePart = top.formattedFare?.let { " · $it" } ?: ""
             val sub = when {
                 missedFirst != null -> "錯過${missedFirst.minutesFrom(nowMillis)}分 · 步行${top.walkToStopMinutes}分"
-                top.isFarPinned -> String.format(Locale.US, "距站 %.1f km", top.walkToStopMeters / 1000.0)
-                top.transfer != null -> "轉 ${top.transfer.secondRouteNo} · 步行${top.walkToStopMinutes}分"
-                else -> "步行約 ${top.walkToStopMinutes} 分"
+                top.isFarPinned -> String.format(Locale.US, "距站 %.1f km%s", top.walkToStopMeters / 1000.0, farePart)
+                top.transfer != null -> "轉 ${top.transfer.secondRouteNo}$farePart"
+                else -> "步行${top.walkToStopMinutes}分$farePart"
             }
             Text(
                 text = sub,
@@ -372,13 +373,14 @@ private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, 
                             style = TextStyle(color = ColorProvider(colors.textPrimary), fontSize = 12.sp, fontWeight = FontWeight.Medium),
                             maxLines = 1
                         )
+                        val farePart = c.formattedFare?.let { " · $it" } ?: ""
                         val sub = when {
-                            c.isTransferRelay -> "轉乘續程 · 步行${c.walkToStopMinutes}分"
+                            c.isTransferRelay -> "轉乘續程 · 步行${c.walkToStopMinutes}分$farePart"
                             missedFirst != null -> "錯過${missedFirst.minutesFrom(nowMillis)}分 · 步行${c.walkToStopMinutes}分"
-                            c.isFarPinned && c.transfer != null -> String.format(Locale.US, "轉 %s · 距站 %.1fkm", c.transfer.secondRouteNo, c.walkToStopMeters / 1000.0)
-                            c.isFarPinned -> String.format(Locale.US, "常用 · 距站 %.1fkm", c.walkToStopMeters / 1000.0)
-                            c.transfer != null -> "轉 ${c.transfer.secondRouteNo} (${c.transfer.transferStopName})"
-                            else -> "步行 ${c.walkToStopMinutes} 分"
+                            c.isFarPinned && c.transfer != null -> String.format(Locale.US, "轉 %s · 距站 %.1fkm%s", c.transfer.secondRouteNo, c.walkToStopMeters / 1000.0, farePart)
+                            c.isFarPinned -> String.format(Locale.US, "常用 · 距站 %.1fkm%s", c.walkToStopMeters / 1000.0, farePart)
+                            c.transfer != null -> "轉 ${c.transfer.secondRouteNo} (${c.transfer.transferStopName})$farePart"
+                            else -> "步行 ${c.walkToStopMinutes} 分$farePart"
                         }
                         Text(
                             text = sub,

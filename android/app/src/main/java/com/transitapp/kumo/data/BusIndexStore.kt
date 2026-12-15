@@ -25,7 +25,8 @@ data class DirectRouteMatch(
     val kmbBoardingStopID: String?,
     val ctbBoardingStopID: String?,
     val stopsBetween: Int,
-    val totalRouteStops: Int
+    val totalRouteStops: Int,
+    val fareHKD: Double? = null
 )
 
 data class TransferRouteMatch(
@@ -36,7 +37,8 @@ data class TransferRouteMatch(
     val finalAlightStop: BusStopRecord,
     val transferWalkMeters: Double,
     val secondStopsBetween: Int,
-    val secondTotalRouteStops: Int
+    val secondTotalRouteStops: Int,
+    val secondLegFareHKD: Double? = null
 )
 
 data class IndexMetadata(
@@ -49,7 +51,7 @@ class BusIndexStore(
     context: Context,
     private val prefsStore: AppPrefsStore
 ) {
-    private val dbFile: File = File(context.applicationContext.filesDir, "bus_index.sqlite")
+    private val dbFile: File = File(context.applicationContext.filesDir, "bus_index_v2.sqlite")
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
@@ -177,6 +179,7 @@ class BusIndexStore(
                     co TEXT NOT NULL,
                     stop_id TEXT NOT NULL,
                     seq INTEGER NOT NULL,
+                    fare REAL,
                     PRIMARY KEY (route_key, co, seq)
                 );
                 """.trimIndent()
@@ -187,7 +190,7 @@ class BusIndexStore(
 
             db.beginTransaction()
             val insertRoute = db.compileStatement("INSERT OR REPLACE INTO routes VALUES (?,?,?,?,?,?,?,?,?)")
-            val insertRouteStop = db.compileStatement("INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?)")
+            val insertRouteStop = db.compileStatement("INSERT OR REPLACE INTO route_stops VALUES (?,?,?,?,?)")
             val usedStopIDs = HashSet<String>(16384)
 
             for ((routeKey, rElem) in routeList) {
@@ -197,17 +200,20 @@ class BusIndexStore(
                 if (supportedCos.isEmpty()) continue
 
                 val stopsObj = obj["stops"] as? JsonObject ?: continue
+                val faresArr = obj["fares"] as? JsonArray
                 var insertedAny = false
                 for (co in supportedCos) {
                     val stopArr = stopsObj[co] as? JsonArray ?: continue
                     if (stopArr.size < 2) continue
                     for (i in stopArr.indices) {
                         val sid = flexibleString(stopArr[i]) ?: continue
+                        val fareVal = faresArr?.getOrNull(i)?.let { flexibleString(it)?.toDoubleOrNull() }?.takeIf { it > 0.0 }
                         insertRouteStop.clearBindings()
                         insertRouteStop.bindString(1, routeKey)
                         insertRouteStop.bindString(2, co)
                         insertRouteStop.bindString(3, sid)
                         insertRouteStop.bindLong(4, (i + 1).toLong())
+                        if (fareVal != null) insertRouteStop.bindDouble(5, fareVal) else insertRouteStop.bindNull(5)
                         insertRouteStop.executeInsert()
                         usedStopIDs.add(sid)
                         insertedAny = true
@@ -281,6 +287,20 @@ class BusIndexStore(
         return IndexMetadata(version, stopCount, routeCount)
     }
 
+    fun lookupFare(routeKey: String, stopID: String): Double? {
+        if (!hasLocalIndex) return null
+        return runCatching {
+            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery(
+                    "SELECT fare FROM route_stops WHERE route_key = ? AND stop_id = ? AND fare IS NOT NULL LIMIT 1",
+                    arrayOf(routeKey, stopID)
+                ).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getDouble(0) else null
+                }
+            }
+        }.getOrNull()
+    }
+
     // MARK: - Nearby Full-Route Query & Reverse Route Lookup (v0.6.1)
     fun findNearbyRoutes(around: GeoPoint, radiusMeters: Double): List<NearbyRouteItem> {
         if (!hasLocalIndex) return emptyList()
@@ -290,7 +310,7 @@ class BusIndexStore(
             val stopMap = nearby.associateBy { it.id }
             val idsSql = nearby.joinToString(",") { "'${it.id.replace("'", "''")}'" }
 
-            data class CandidateRow(val route: BusRouteRecord, val stop: BusStopRecord, val dist: Double)
+            data class CandidateRow(val route: BusRouteRecord, val stop: BusStopRecord, val dist: Double, val fare: Double?)
             val bestByKey = mutableMapOf<String, CandidateRow>()
             val kmbByKey = mutableMapOf<String, String>()
             val ctbByKey = mutableMapOf<String, String>()
@@ -300,7 +320,8 @@ class BusIndexStore(
                 SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
                        r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
                        rs.co, rs.stop_id, rs.seq,
-                       (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops
+                       (SELECT COUNT(*) FROM route_stops c WHERE c.route_key = r.route_key AND c.co = rs.co) AS total_stops,
+                       rs.fare
                 FROM route_stops rs
                 JOIN routes r ON r.route_key = rs.route_key
                 WHERE rs.stop_id IN ($idsSql)
@@ -320,7 +341,8 @@ class BusIndexStore(
                     if (coStr == "ctb") ctbByKey[rKey] = sid
                     val ex = bestByKey[rKey]
                     if (ex != null && ex.dist <= dist) continue
-                    bestByKey[rKey] = CandidateRow(parseRoute(c), stop, dist)
+                    val fare = if (c.isNull(13)) null else c.getDouble(13)
+                    bestByKey[rKey] = CandidateRow(parseRoute(c), stop, dist, fare)
                 }
             }
 
@@ -330,7 +352,8 @@ class BusIndexStore(
                     boardingStop = row.stop,
                     kmbStopID = kmbByKey[row.route.routeKey],
                     ctbStopID = ctbByKey[row.route.routeKey],
-                    distanceMeters = row.dist
+                    distanceMeters = row.dist,
+                    fareHKD = row.fare
                 )
             }.sortedWith(
                 compareBy<NearbyRouteItem> { (it.distanceMeters / 30.0).toInt() }
@@ -561,7 +584,8 @@ class BusIndexStore(
                 val aStop: BusStopRecord,
                 val stopsBetween: Int,
                 val totalStops: Int,
-                val walkDist: Double
+                val walkDist: Double,
+                val fare: Double?
             )
 
             val grouped = mutableMapOf<String, MutableList<RawPair>>()
@@ -570,7 +594,8 @@ class BusIndexStore(
                 SELECT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
                        r.service_type, r.orig_zh, r.dest_zh, r.journey_mins,
                        b.co, b.stop_id, b.seq, a.stop_id, a.seq,
-                       (SELECT COUNT(*) FROM route_stops rs WHERE rs.route_key = r.route_key AND rs.co = b.co) AS total_stops
+                       (SELECT COUNT(*) FROM route_stops rs WHERE rs.route_key = r.route_key AND rs.co = b.co) AS total_stops,
+                       b.fare
                 FROM route_stops b
                 JOIN route_stops a ON b.route_key = a.route_key AND b.co = a.co AND b.seq < a.seq
                 JOIN routes r ON r.route_key = b.route_key
@@ -587,10 +612,11 @@ class BusIndexStore(
                     val bSeq = c.getInt(11)
                     val aSeq = c.getInt(13)
                     val total = max(2, c.getInt(14))
+                    val fare = if (c.isNull(15)) null else c.getDouble(15)
                     val route = parseRoute(c)
                     val walk = origin.distanceMetersTo(bStop.point) + destination.distanceMetersTo(aStop.point)
                     grouped.getOrPut(route.routeKey) { mutableListOf() }.add(
-                        RawPair(route, co, bStop, aStop, max(1, aSeq - bSeq), total, walk)
+                        RawPair(route, co, bStop, aStop, max(1, aSeq - bSeq), total, walk, fare)
                     )
                 }
             }
@@ -607,7 +633,8 @@ class BusIndexStore(
                     kmbBoardingStopID = bestKmb?.bStop?.id,
                     ctbBoardingStopID = bestCtb?.bStop?.id,
                     stopsBetween = best.stopsBetween,
-                    totalRouteStops = best.totalStops
+                    totalRouteStops = best.totalStops,
+                    fareHKD = best.fare
                 )
                 val key = "${match.route.routeNo}-${match.boardingStop.nameZh}"
                 val prev = deduped[key]

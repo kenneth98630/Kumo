@@ -416,15 +416,11 @@ fun RouteCard(
                             bg = if (tokens.isDark) tokens.controlSurface else tokens.accentSakuraSoft
                         )
                     }
-                    if (missedFirst != null) {
-                        Text(
-                            text = "${missedFirst.minutesFrom(nowMillis)}分(趕不上)",
-                            color = tokens.textMuted,
-                            fontSize = 11.sp,
-                            textDecoration = TextDecoration.LineThrough,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    candidate.formattedFare?.let { fare ->
+                        SmallStatusPill(
+                            text = fare,
+                            fg = tokens.textSecondary,
+                            bg = tokens.controlSurface
                         )
                     }
                 }
@@ -469,6 +465,18 @@ fun RouteCard(
                     overflow = TextOverflow.Ellipsis,
                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
                 )
+
+                if (missedFirst != null) {
+                    Text(
+                        text = "錯過 ${missedFirst.minutesFrom(nowMillis)}分（趕不上）",
+                        color = tokens.textMuted,
+                        fontSize = 11.sp,
+                        textDecoration = TextDecoration.LineThrough,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    )
+                }
             }
 
             // Right: Primary Catchable ETA + Next 2 ETAs (Protected width)

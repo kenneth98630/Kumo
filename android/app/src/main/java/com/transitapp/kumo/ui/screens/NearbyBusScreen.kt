@@ -340,8 +340,9 @@ private fun NearbyRowCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val fareSuffix = row.item.formattedFare?.let { " · $it" } ?: ""
             Text(
-                text = "${row.item.boardingStop.nameZh} · 步行 ${row.walkMinutes} 分",
+                text = "${row.item.boardingStop.nameZh} · 步行 ${row.walkMinutes} 分$fareSuffix",
                 color = tokens.textSecondary,
                 fontSize = 11.sp,
                 maxLines = 1,

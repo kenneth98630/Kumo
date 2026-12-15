@@ -14,5 +14,5 @@ object AppConstants {
     const val MAX_WALK_RADIUS_METERS = 800.0
     const val WALKING_SPEED_METERS_PER_MIN = 75.0
     const val DETOUR_MULTIPLIER = 1.3
-    const val USER_AGENT = "Kumo-Android/0.6.1 (https://github.com/kenneth98630/Kumo)"
+    const val USER_AGENT = "Kumo-Android/0.7.1 (https://github.com/kenneth98630/Kumo)"
 }

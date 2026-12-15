@@ -202,7 +202,8 @@ class RadarEngine(context: Context) {
                                 match.stopsBetween, match.totalRouteStops
                             ),
                             arrivals = arrivals,
-                            walkSpeedMetersPerMin = walkSpeed
+                            walkSpeedMetersPerMin = walkSpeed,
+                            fareHKD = match.fareHKD
                         )
                     }
                 }
@@ -239,7 +240,12 @@ class RadarEngine(context: Context) {
                                 transferWalkMeters = tm.transferWalkMeters,
                                 secondStopsBetween = tm.secondStopsBetween
                             ),
-                            walkSpeedMetersPerMin = walkSpeed
+                            walkSpeedMetersPerMin = walkSpeed,
+                            fareHKD = run {
+                                val f1 = tm.firstLeg.fareHKD ?: indexStore.lookupFare(tm.firstLeg.route.routeKey, tm.firstLeg.boardingStop.id)
+                                val f2 = tm.secondLegFareHKD ?: indexStore.lookupFare(tm.secondRoute.routeKey, tm.transferBoardStop.id)
+                                if (f1 != null && f2 != null) f1 + f2 else f1 ?: f2
+                            }
                         )
                     }
                 }
@@ -255,6 +261,10 @@ class RadarEngine(context: Context) {
             SortStrategy.FASTEST_HOME -> pool.sortedBy { it.estimatedTotalMinutes(now) }
             SortStrategy.SOONEST_BUS -> pool.sortedWith(
                 compareBy<RadarCandidate> { it.primaryCatchableArrival(now)?.minutesFrom(now) ?: 999 }
+                    .thenBy { it.estimatedTotalMinutes(now) }
+            )
+            SortStrategy.CHEAPEST -> pool.sortedWith(
+                compareBy<RadarCandidate> { it.fareHKD ?: 999.0 }
                     .thenBy { it.estimatedTotalMinutes(now) }
             )
         }
@@ -322,7 +332,9 @@ class RadarEngine(context: Context) {
                         estimatedRideMinutes = max(5.0, (rideDist * 1.25) / 360.0),
                         arrivals = leg2Arrivals,
                         isPinned = true,
-                        isTransferRelay = true
+                        isTransferRelay = true,
+                        walkSpeedMetersPerMin = walkSpeed,
+                        fareHKD = indexStore.lookupFare(leg2.routeKey, leg2.boardingStopID)
                     )
                 }
 
@@ -366,7 +378,13 @@ class RadarEngine(context: Context) {
                             secondStopsBetween = 0,
                             secondArrivals = l2Arr
                         ),
-                        isPinned = true
+                        isPinned = true,
+                        walkSpeedMetersPerMin = walkSpeed,
+                        fareHKD = run {
+                            val f1 = indexStore.lookupFare(pinned.routeKey, pinned.boardingStopID)
+                            val f2 = indexStore.lookupFare(leg2.routeKey, leg2.boardingStopID)
+                            if (f1 != null && f2 != null) f1 + f2 else f1 ?: f2
+                        }
                     )
                 }
 
@@ -396,7 +414,9 @@ class RadarEngine(context: Context) {
                     stopsBetween = stopsCount,
                     estimatedRideMinutes = max(5.0, (rideDist * 1.25) / 360.0),
                     arrivals = arrivals,
-                    isPinned = true
+                    isPinned = true,
+                    walkSpeedMetersPerMin = walkSpeed,
+                    fareHKD = indexStore.lookupFare(pinned.routeKey, pinned.boardingStopID)
                 )
             }
         }.awaitAll()

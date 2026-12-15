@@ -83,7 +83,14 @@ data class SavedDestination(
 
 @Serializable
 enum class SortStrategy {
-    FASTEST_HOME, SOONEST_BUS
+    FASTEST_HOME, SOONEST_BUS, CHEAPEST;
+
+    val displayName: String
+        get() = when (this) {
+            FASTEST_HOME -> "最快到家"
+            SOONEST_BUS -> "最快來車"
+            CHEAPEST -> "最省錢"
+        }
 }
 
 @Serializable
@@ -260,8 +267,13 @@ data class RadarCandidate(
     val transfer: TransferLegInfo? = null,
     val isPinned: Boolean = false,
     val isTransferRelay: Boolean = false,
-    val walkSpeedMetersPerMin: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN
+    val walkSpeedMetersPerMin: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN,
+    val fareHKD: Double? = null
 ) {
+    val formattedFare: String?
+        get() = fareHKD?.let {
+            if (it % 1.0 == 0.0) "$${it.toInt()}" else String.format(java.util.Locale.US, "$%.1f", it)
+        }
     val uniqueId: String
         get() = if (transfer != null) {
             "$routeKey-$boardingStopID-x-${transfer.secondRouteNo}-${transfer.transferStopName}"
@@ -342,9 +354,14 @@ data class NearbyRouteItem(
     val boardingStop: BusStopRecord,
     val kmbStopID: String?,
     val ctbStopID: String?,
-    val distanceMeters: Double
+    val distanceMeters: Double,
+    val fareHKD: Double? = null
 ) {
     val id: String get() = "${route.routeKey}-${boardingStop.id}"
+    val formattedFare: String?
+        get() = fareHKD?.let {
+            if (it % 1.0 == 0.0) "$${it.toInt()}" else String.format(java.util.Locale.US, "$%.1f", it)
+        }
 }
 
 data class NearbyRouteRow(
