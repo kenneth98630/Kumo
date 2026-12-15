@@ -69,6 +69,7 @@ final class RadarEngine {
                     userPoint: currentPoint,
                     destination: nil,
                     walkSpeed: walkSpeed,
+                    sortMode: prefs.sortMode,
                     now: now
                 )
                 let snap = RadarSnapshot(
@@ -124,6 +125,7 @@ final class RadarEngine {
                     userPoint: nil,
                     destination: destination,
                     walkSpeed: walkSpeed,
+                    sortMode: prefs.sortMode,
                     now: now
                 )
                 let snap = RadarSnapshot(
