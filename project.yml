@@ -62,12 +62,28 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
         APPLICATION_EXTENSION_API_ONLY: YES
 
+  TransitAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: TransitAppTests
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.transitapp.homeradar.tests
+        GENERATE_INFOPLIST_FILE: YES
+        OTHER_LDFLAGS: "-lsqlite3"
+
 schemes:
   TransitApp:
     build:
       targets:
         TransitApp: all
         TransitWidgetExtension: all
+        TransitAppTests: [test]
+    test:
+      targets:
+        - TransitAppTests
     run:
       config: Debug
     archive:

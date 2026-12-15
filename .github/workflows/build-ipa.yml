@@ -35,6 +35,22 @@ jobs:
         run: |
           xcodegen generate
 
+      - name: Run Core Unit Tests (iOS Simulator)
+        run: |
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; iphones=[x['udid'] for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name'] and x.get('isAvailable')]; print(iphones[0] if iphones else '')")
+          if [ -z "$SIM_ID" ]; then
+            echo "ERROR: No available iPhone simulator found!"
+            exit 1
+          fi
+          echo "Running unit tests on simulator UDID: $SIM_ID"
+          xcodebuild \
+            -project TransitApp.xcodeproj \
+            -scheme TransitApp \
+            -destination "id=$SIM_ID" \
+            -only-testing:TransitAppTests \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
       - name: Build Unsigned Release .app (iOS Device)
         run: |
           xcodebuild \

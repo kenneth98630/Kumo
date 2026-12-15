@@ -177,6 +177,52 @@ def build_sqlite(payload: dict, out_path: Path) -> None:
 
     size_mb = os.path.getsize(out_path) / (1024 * 1024)
     print(f"[build_bundled_index] Built {out_path} ({size_mb:.2f} MB) | stops={stop_count} routes={route_count} version={version}")
+    verify_sqlite(out_path)
+
+
+def verify_sqlite(db_path: Path) -> None:
+    """Runs strict integrity, journal-mode, row-count, and index checks for CI."""
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{db_path}{suffix}")
+        if sidecar.exists():
+            raise RuntimeError(f"Unexpected SQLite sidecar file exists: {sidecar}")
+
+    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        cur = con.cursor()
+        quick = cur.execute("PRAGMA quick_check;").fetchone()[0]
+        if quick != "ok":
+            raise RuntimeError(f"PRAGMA quick_check failed: {quick}")
+
+        journal = cur.execute("PRAGMA journal_mode;").fetchone()[0].lower()
+        if journal != "delete":
+            raise RuntimeError(f"Expected journal_mode=delete, got {journal}")
+
+        stops_n = cur.execute("SELECT COUNT(*) FROM stops;").fetchone()[0]
+        routes_n = cur.execute("SELECT COUNT(*) FROM routes;").fetchone()[0]
+        if stops_n < 5000 or routes_n < 1000:
+            raise RuntimeError(f"Unexpectedly small index: stops={stops_n}, routes={routes_n}")
+
+        required_indexes = {
+            "idx_stops_lat_lng",
+            "idx_routes_no",
+            "idx_route_stops_stop",
+            "idx_route_stops_route",
+            "idx_route_stops_route_seq",
+        }
+        actual_indexes = {
+            row[0]
+            for row in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%';"
+            ).fetchall()
+        }
+        missing = required_indexes - actual_indexes
+        if missing:
+            raise RuntimeError(f"Missing required SQLite indexes: {sorted(missing)}")
+
+        print(f"[build_bundled_index] Verified OK: quick_check=ok journal=delete stops={stops_n} routes={routes_n} indexes={len(actual_indexes)}")
+    finally:
+        con.close()
 
 
 def main():
