@@ -138,7 +138,7 @@ class KumoGlanceWidget : GlanceAppWidget() {
 @Composable
 private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, nowMillis: Long) {
     val destLabel = snapshot?.destination?.let { "${it.emoji} ${it.name}" } ?: "🏠 Kumo"
-    val top = snapshot?.candidates?.firstOrNull()
+    val top = snapshot?.candidates?.firstOrNull { it.arrivals.isNotEmpty() }
 
     Column(
         modifier = GlanceModifier
@@ -287,7 +287,7 @@ private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, n
 @Composable
 private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, nowMillis: Long) {
     val destLabel = snapshot?.destination?.let { "${it.emoji} ${it.name}" } ?: "🏠 Kumo"
-    val candidates = snapshot?.candidates.orEmpty().take(3)
+    val candidates = snapshot?.candidates.orEmpty().filter { it.arrivals.isNotEmpty() }.take(3)
 
     Column(
         modifier = GlanceModifier
@@ -343,7 +343,7 @@ private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, 
         if (candidates.isEmpty()) {
             Spacer(GlanceModifier.defaultWeight())
             Text(
-                text = snapshot?.statusMessage ?: "打開 Kumo 標記目的地並點右上刷新",
+                text = snapshot?.statusMessage ?: "附近暫無實時班次 · 點右上刷新",
                 style = TextStyle(color = ColorProvider(colors.textSecondary), fontSize = 12.sp),
                 maxLines = 2
             )

@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -53,6 +55,7 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
     var showPinnedDialog by remember { mutableStateOf(false) }
     var quickPinFromNearby by remember { mutableStateOf<com.transitapp.kumo.model.NearbyRouteItem?>(null) }
     var editingDestination by remember { mutableStateOf<SavedDestination?>(null) }
+    var showHiddenNoETA by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         KumoCanvasBackground(tokens = tokens)
@@ -117,7 +120,7 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                         viewModel.syncBusIndex()
                     }
                 }
-                state.snapshot != null && state.snapshot!!.candidates.isNotEmpty() -> {
+                state.snapshot != null && (state.snapshot!!.candidates.isNotEmpty() || state.snapshot!!.hiddenNoETACandidates.isNotEmpty()) -> {
                     val snap = state.snapshot!!
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -195,6 +198,51 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                                         fontSize = 11.sp,
                                         textAlign = TextAlign.Center,
                                         style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                    )
+                                }
+                            }
+                        }
+
+                        if (snap.hiddenNoETACandidates.isNotEmpty()) {
+                            item(key = "hidden_no_eta_toggle") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(tokens.recessedSurface)
+                                        .border(1.dp, tokens.border, RoundedCornerShape(12.dp))
+                                        .clickable { showHiddenNoETA = !showHiddenNoETA }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (showHiddenNoETA) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = tokens.textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (showHiddenNoETA) {
+                                            "收起暫無班次路線（${snap.hiddenNoETACandidates.size}）"
+                                        } else {
+                                            "已隱藏 ${snap.hiddenNoETACandidates.size} 條暫無班次路線（點擊查看）"
+                                        },
+                                        color = tokens.textMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                    )
+                                }
+                            }
+                            if (showHiddenNoETA) {
+                                itemsIndexed(snap.hiddenNoETACandidates, key = { _, item -> "hidden-${item.uniqueId}" }) { _, hidden ->
+                                    RouteCard(
+                                        candidate = hidden,
+                                        tokens = tokens,
+                                        nowMillis = snap.updatedAtMillis,
+                                        isHero = false
                                     )
                                 }
                             }

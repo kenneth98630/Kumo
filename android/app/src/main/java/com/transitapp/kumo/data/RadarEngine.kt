@@ -116,17 +116,19 @@ class RadarEngine(context: Context) {
 
         val alreadyAtDest = userPoint.distanceMetersTo(destination.coordinate) < 250.0
         val blockedSet = prefs.blockedRoutes.map { it.trim().uppercase(Locale.US) }.toSet()
+        val searchRadius = max(prefs.walkRadiusMeters, 700.0)
+        val isAirportTrip = BusRouteFilter.isInAirportZone(userPoint) || BusRouteFilter.isInAirportZone(destination.coordinate)
 
         var directMatches = emptyList<DirectRouteMatch>()
         var transferMatches = emptyList<TransferRouteMatch>()
 
         if (!alreadyAtDest) {
-            directMatches = indexStore.findDirectRoutes(userPoint, destination.coordinate, prefs.walkRadiusMeters, blockedSet)
-            if (directMatches.size < 3) {
-                transferMatches = indexStore.findOneTransferRoutes(
-                    userPoint, destination.coordinate, prefs.walkRadiusMeters, blockedSet, maxResults = 6
-                )
-            }
+            directMatches = indexStore.findDirectRoutes(userPoint, destination.coordinate, searchRadius, blockedSet)
+            // Always evaluate efficient 1-transfer candidates alongside direct routes
+            // so fast 1-transfer options (saving >= 5 min) can compete fairly.
+            transferMatches = indexStore.findOneTransferRoutes(
+                userPoint, destination.coordinate, searchRadius, blockedSet, maxResults = 6
+            )
         }
 
         if (alreadyAtDest && activePinned.isEmpty()) {
@@ -174,17 +176,28 @@ class RadarEngine(context: Context) {
             }
         }
 
+        // Prioritize serviceType == "1" first in shortlist while keeping up to 16 candidates
+        // so special serviceTypes can also fetch ETAs and be smartly merged AFTER ETA retrieval.
         val shortlistedDirect = dedupedDirect
-            .sortedBy { userPoint.distanceMetersTo(it.boardingStop.point) + it.stopsBetween * 180.0 }
-            .take(10)
+            .sortedWith { lhs, rhs ->
+                val d1 = userPoint.distanceMetersTo(lhs.boardingStop.point) + lhs.stopsBetween * 180.0
+                val d2 = userPoint.distanceMetersTo(rhs.boardingStop.point) + rhs.stopsBetween * 180.0
+                if (abs(d1 - d2) < 120.0 && lhs.route.serviceType != rhs.route.serviceType) {
+                    if (lhs.route.serviceType == "1") -1 else 1
+                } else {
+                    d1.compareTo(d2)
+                }
+            }
+            .take(16)
 
         val walkSpeed = prefs.walkingPace.metersPerMinute
-        val (pinnedCands, radarCands) = coroutineScope {
-            val pJob = async { fetchPinnedCandidates(activePinned, userPoint, destination, now, walkSpeed) }
+        val (pinnedCands, rawRadarCands) = coroutineScope {
+            val pJob = async { fetchPinnedCandidates(activePinned, userPoint, destination, now, walkSpeed, prefs.sortStrategy) }
             val rJob = async {
                 val directJobs = shortlistedDirect.map { match ->
                     async {
                         val arrivals = etaClient.fetchArrivals(match)
+                        val boundKey = match.route.boundKMB ?: match.route.boundCTB ?: ""
                         RadarCandidate(
                             routeKey = match.route.routeKey,
                             routeNo = match.route.routeNo,
@@ -197,28 +210,34 @@ class RadarEngine(context: Context) {
                             walkToStopMeters = userPoint.distanceMetersTo(match.boardingStop.point),
                             walkFromStopMeters = destination.coordinate.distanceMetersTo(match.alightingStop.point),
                             stopsBetween = match.stopsBetween,
-                            estimatedRideMinutes = estimateLegRideMinutes(
-                                match.route, match.boardingStop, match.alightingStop,
-                                match.stopsBetween, match.totalRouteStops
+                            estimatedRideMinutes = BusRouteFilter.estimatedRideMinutes(
+                                from = match.boardingStop.point,
+                                to = match.alightingStop.point,
+                                stopCount = match.stopsBetween
                             ),
                             arrivals = arrivals,
                             walkSpeedMetersPerMin = walkSpeed,
-                            fareHKD = match.fareHKD
+                            fareHKD = match.fareHKD,
+                            serviceType = match.route.serviceType,
+                            boundKey = boundKey
                         )
                     }
                 }
                 val transferJobs = dedupedTransfer.map { tm ->
                     async {
                         val arrivals = etaClient.fetchArrivals(tm.firstLeg)
-                        val r1 = estimateLegRideMinutes(
-                            tm.firstLeg.route, tm.firstLeg.boardingStop, tm.firstLeg.alightingStop,
-                            tm.firstLeg.stopsBetween, tm.firstLeg.totalRouteStops
+                        val r1 = BusRouteFilter.estimatedRideMinutes(
+                            from = tm.firstLeg.boardingStop.point,
+                            to = tm.transferAlightStop.point,
+                            stopCount = tm.firstLeg.stopsBetween
                         )
-                        val r2 = estimateLegRideMinutes(
-                            tm.secondRoute, tm.transferBoardStop, tm.finalAlightStop,
-                            tm.secondStopsBetween, tm.secondTotalRouteStops
+                        val r2 = BusRouteFilter.estimatedRideMinutes(
+                            from = tm.transferBoardStop.point,
+                            to = tm.finalAlightStop.point,
+                            stopCount = tm.secondStopsBetween
                         )
-                        val tWalkMin = (tm.transferWalkMeters * AppConstants.DETOUR_MULTIPLIER) / walkSpeed
+                        val tWalkMin = max(0.0, (tm.transferWalkMeters * AppConstants.DETOUR_MULTIPLIER) / walkSpeed)
+                        val boundKey = tm.firstLeg.route.boundKMB ?: tm.firstLeg.route.boundCTB ?: ""
                         RadarCandidate(
                             routeKey = tm.firstLeg.route.routeKey,
                             routeNo = tm.firstLeg.route.routeNo,
@@ -244,8 +263,10 @@ class RadarEngine(context: Context) {
                             fareHKD = run {
                                 val f1 = tm.firstLeg.fareHKD ?: indexStore.lookupFare(tm.firstLeg.route.routeKey, tm.firstLeg.boardingStop.id)
                                 val f2 = tm.secondLegFareHKD ?: indexStore.lookupFare(tm.secondRoute.routeKey, tm.transferBoardStop.id)
-                                if (f1 != null && f2 != null) f1 + f2 else f1 ?: f2
-                            }
+                                if (f1 != null && f2 != null) f1 + f2 else null
+                            },
+                            serviceType = tm.firstLeg.route.serviceType,
+                            boundKey = boundKey
                         )
                     }
                 }
@@ -254,25 +275,25 @@ class RadarEngine(context: Context) {
             pJob.await() to rJob.await()
         }
 
-        val activeRadar = radarCands.filter { it.arrivals.isNotEmpty() }
-        val pool = if (activeRadar.isNotEmpty()) activeRadar else radarCands
+        // 1. Post-ETA smart merge across serviceTypes (never let dead special departure overwrite main "1"!)
+        val mergedRadar = mergeServiceTypesAfterETA(rawRadarCands, now)
 
-        val sortedRadar = when (prefs.sortStrategy) {
-            SortStrategy.FASTEST_HOME -> pool.sortedBy { it.estimatedTotalMinutes(now) }
-            SortStrategy.SOONEST_BUS -> pool.sortedWith(
-                compareBy<RadarCandidate> { it.primaryCatchableArrival(now)?.minutesFrom(now) ?: 999 }
-                    .thenBy { it.estimatedTotalMinutes(now) }
-            )
-            SortStrategy.CHEAPEST -> pool.sortedWith(
-                compareBy<RadarCandidate> { it.fareHKD ?: 999.0 }
-                    .thenBy { it.estimatedTotalMinutes(now) }
-            )
-        }
+        // 2. Separate live-ETA routes vs no-ETA routes (hide no-ETA non-pinned routes into collapsible footer)
+        val activeRadar = mergedRadar.filter { it.arrivals.isNotEmpty() }
+        val hiddenNoETARadar = mergedRadar.filter { it.arrivals.isEmpty() }
 
-        val combined = pinnedCands + sortedRadar
+        // 3. Apply 4-layer sanity pruning + sorting + top-8 curation
+        val prunedActiveRadar = applySanityPruning(
+            candidates = activeRadar,
+            isAirportTrip = isAirportTrip,
+            sortStrategy = prefs.sortStrategy,
+            nowMillis = now
+        )
+
+        val combined = pinnedCands + prunedActiveRadar
         val hasAnyActive = combined.any { it.arrivals.isNotEmpty() }
         val statusMsg = when {
-            !hasAnyActive && combined.isNotEmpty() -> "附近暫無直達尾班車或服務時間已過"
+            !hasAnyActive && (combined.isNotEmpty() || hiddenNoETARadar.isNotEmpty()) -> "附近暫無實時班次（可能已收車或尾班車已過）"
             usedCached -> "使用上次位置 · 點右上刷新"
             else -> null
         }
@@ -286,8 +307,124 @@ class RadarEngine(context: Context) {
             candidates = combined,
             statusMessage = statusMsg,
             indexVersion = indexMeta?.version,
-            distantPinnedCount = distantPinnedCount
+            distantPinnedCount = distantPinnedCount,
+            hiddenNoETACandidates = hiddenNoETARadar
         ).also { prefsStore.saveSnapshot(it) }
+    }
+
+    private fun mergeServiceTypesAfterETA(candidates: List<RadarCandidate>, nowMillis: Long): List<RadarCandidate> {
+        val grouped = LinkedHashMap<String, MutableList<RadarCandidate>>()
+        for (c in candidates) {
+            val t2 = c.transfer?.secondRouteNo?.uppercase(Locale.US) ?: ""
+            val key = "${c.routeNo.uppercase(Locale.US)}|${c.boundKey}|$t2"
+            grouped.getOrPut(key) { mutableListOf() }.add(c)
+        }
+        val results = mutableListOf<RadarCandidate>()
+        for (group in grouped.values) {
+            val liveMain = group.filter { it.serviceType == "1" && it.arrivals.isNotEmpty() }
+            val liveSpecial = group.filter { it.serviceType != "1" && it.arrivals.isNotEmpty() }
+
+            val bestMain = liveMain.minByOrNull { it.estimatedTotalMinutes(nowMillis) }
+            if (bestMain != null) {
+                val mainETA = bestMain.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999
+                val fasterSpecial = liveSpecial.minByOrNull {
+                    it.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999
+                }
+                val specETA = fasterSpecial?.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis)
+                if (fasterSpecial != null && specETA != null && specETA < mainETA) {
+                    results.add(fasterSpecial)
+                } else {
+                    results.add(bestMain)
+                }
+            } else {
+                val bestSpecial = liveSpecial.minByOrNull { it.estimatedTotalMinutes(nowMillis) }
+                if (bestSpecial != null) {
+                    results.add(bestSpecial)
+                } else {
+                    group.firstOrNull { it.serviceType == "1" }?.let { results.add(it) }
+                }
+            }
+        }
+        return results
+    }
+
+    private fun applySanityPruning(
+        candidates: List<RadarCandidate>,
+        isAirportTrip: Boolean,
+        sortStrategy: SortStrategy,
+        nowMillis: Long
+    ): List<RadarCandidate> {
+        if (candidates.isEmpty()) return emptyList()
+
+        // Layer 1: Non-commuter & non-airport A/NA filter
+        var pool = candidates.filter { c ->
+            if (BusRouteFilter.isNonCommuterRoute(c.routeNo)) return@filter false
+            if (c.transfer != null && BusRouteFilter.isNonCommuterRoute(c.transfer.secondRouteNo)) return@filter false
+            if (!isAirportTrip && c.transfer != null) {
+                if (BusRouteFilter.isAirportRoute(c.routeNo)) return@filter false
+                if (BusRouteFilter.isAirportRoute(c.transfer.secondRouteNo)) return@filter false
+            }
+            true
+        }
+
+        if (!isAirportTrip) {
+            val minUrbanFare = pool
+                .filter { it.transfer == null && !BusRouteFilter.isAirportRoute(it.routeNo) }
+                .mapNotNull { it.fareHKD }
+                .minOrNull()
+            if (minUrbanFare != null) {
+                pool = pool.filter { c ->
+                    val f = c.fareHKD
+                    !(BusRouteFilter.isAirportRoute(c.routeNo) && f != null && f > minUrbanFare * 2.0)
+                }
+            }
+        }
+
+        // Layer 2: Stop-count sanity cap
+        if (pool.any { it.stopsBetween in 1..20 }) {
+            val trimmed = pool.filter { it.stopsBetween <= 28 }
+            if (trimmed.isNotEmpty()) pool = trimmed
+        }
+        if (pool.any { it.stopsBetween <= 32 }) {
+            val trimmed = pool.filter { it.stopsBetween <= 32 }
+            if (trimmed.isNotEmpty()) pool = trimmed
+        }
+
+        // Layer 3: Fare outlier cap in FASTEST_HOME / SOONEST_BUS modes
+        if (sortStrategy != SortStrategy.CHEAPEST) {
+            val minNormal = pool.mapNotNull { it.fareHKD }.filter { it <= 25.0 }.minOrNull()
+            if (minNormal != null) {
+                val cap = max(minNormal * 2.2, 38.0)
+                val trimmed = pool.filter { c -> c.fareHKD == null || c.fareHKD <= cap }
+                if (trimmed.isNotEmpty()) pool = trimmed
+            }
+        }
+
+        // Layer 3b: Transfer competitiveness — must save >= 5 min over fastest direct
+        val fastestDirect = pool.filter { it.transfer == null }.minOfOrNull { it.estimatedTotalMinutes(nowMillis) }
+        if (fastestDirect != null) {
+            pool = pool.filter { c ->
+                c.transfer == null || c.estimatedTotalMinutes(nowMillis) <= fastestDirect - 5.0
+            }
+        }
+
+        val sorted = when (sortStrategy) {
+            SortStrategy.FASTEST_HOME -> pool.sortedBy { it.estimatedTotalMinutes(nowMillis) }
+            SortStrategy.SOONEST_BUS -> pool.sortedWith(
+                compareBy<RadarCandidate> { it.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999 }
+                    .thenBy { it.estimatedTotalMinutes(nowMillis) }
+            )
+            SortStrategy.CHEAPEST -> pool.sortedWith(
+                compareBy<RadarCandidate> { it.fareHKD ?: 999.0 }
+                    .thenBy { it.estimatedTotalMinutes(nowMillis) }
+            )
+        }
+        val best = sorted.firstOrNull() ?: return emptyList()
+
+        // Layer 4: Relative time cap + Top 8 curated cap
+        val bestTime = best.estimatedTotalMinutes(nowMillis)
+        val maxAllowedTime = bestTime + max(bestTime * 0.65, 25.0)
+        return sorted.filter { it.estimatedTotalMinutes(nowMillis) <= maxAllowedTime }.take(8)
     }
 
     private fun isAtTransferHub(pinned: PinnedRoute, userPoint: GeoPoint?): Boolean {
@@ -302,7 +439,8 @@ class RadarEngine(context: Context) {
         userPoint: GeoPoint?,
         destination: SavedDestination?,
         now: Long,
-        walkSpeed: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN
+        walkSpeed: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN,
+        sortStrategy: SortStrategy = SortStrategy.FASTEST_HOME
     ): List<RadarCandidate> = coroutineScope {
         if (pinnedRoutes.isEmpty()) return@coroutineScope emptyList()
         val list = pinnedRoutes.map { pinned ->
@@ -423,7 +561,8 @@ class RadarEngine(context: Context) {
 
         list.sortedWith(
             compareByDescending<RadarCandidate> { it.isTransferRelay }
-                .thenBy { (it.walkToStopMeters / 250.0).toInt() }
+                .thenByDescending { it.arrivals.isNotEmpty() }
+                .thenBy { if (sortStrategy == SortStrategy.CHEAPEST) (it.fareHKD ?: 999.0) else (it.walkToStopMeters / 250.0).toInt().toDouble() }
                 .thenBy { it.primaryCatchableArrival(now)?.minutesFrom(now) ?: 999 }
         )
     }

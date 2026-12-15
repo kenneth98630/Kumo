@@ -93,6 +93,37 @@ enum class SortStrategy {
         }
 }
 
+object BusRouteFilter {
+    private val racecourseRoutes = setOf(
+        "848", "868", "869", "872", "872X", "887", "888", "889", "891", "893"
+    )
+    private val specialLeisureRoutes = setOf("R8", "R33", "R42")
+
+    fun isNonCommuterRoute(routeNo: String): Boolean {
+        val up = routeNo.trim().uppercase(java.util.Locale.US)
+        if (up.isEmpty()) return false
+        if (up in racecourseRoutes || up in specialLeisureRoutes) return true
+        if (up.startsWith("H") && up.length >= 2 && up[1].isDigit()) return true
+        return false
+    }
+
+    fun isAirportRoute(routeNo: String): Boolean {
+        val up = routeNo.trim().uppercase(java.util.Locale.US)
+        if (up.startsWith("NA") && up.length >= 3 && up[2].isDigit()) return true
+        if (up.startsWith("A") && up.length >= 2 && up[1].isDigit()) return true
+        return false
+    }
+
+    fun isInAirportZone(point: GeoPoint): Boolean =
+        point.latitude in 22.27..22.33 && point.longitude in 113.88..113.97
+
+    fun estimatedRideMinutes(from: GeoPoint, to: GeoPoint, stopCount: Int): Double {
+        val rideKm = (from.distanceMetersTo(to) * 1.25) / 1000.0
+        val stops = max(1, stopCount)
+        return max(3.0, rideKm * 1.6 + stops * 0.9)
+    }
+}
+
 @Serializable
 enum class WalkingPace {
     SLOW, NORMAL, FAST;
@@ -268,8 +299,13 @@ data class RadarCandidate(
     val isPinned: Boolean = false,
     val isTransferRelay: Boolean = false,
     val walkSpeedMetersPerMin: Double = AppConstants.WALKING_SPEED_METERS_PER_MIN,
-    val fareHKD: Double? = null
+    val fareHKD: Double? = null,
+    val serviceType: String = "1",
+    val boundKey: String = ""
 ) {
+    val isSpecialService: Boolean
+        get() = serviceType.isNotEmpty() && serviceType != "1"
+
     val formattedFare: String?
         get() = fareHKD?.let {
             if (it % 1.0 == 0.0) "$${it.toInt()}" else String.format(java.util.Locale.US, "$%.1f", it)
@@ -325,7 +361,8 @@ data class RadarSnapshot(
     val candidates: List<RadarCandidate> = emptyList(),
     val statusMessage: String? = null,
     val indexVersion: String? = null,
-    val distantPinnedCount: Int = 0
+    val distantPinnedCount: Int = 0,
+    val hiddenNoETACandidates: List<RadarCandidate> = emptyList()
 ) {
     val distanceToDestinationKm: Double?
         get() = if (userLocation != null && destination != null) {
@@ -362,6 +399,15 @@ data class NearbyRouteItem(
         get() = fareHKD?.let {
             if (it % 1.0 == 0.0) "$${it.toInt()}" else String.format(java.util.Locale.US, "$%.1f", it)
         }
+}
+
+data class HKWideRouteSearchResult(
+    val route: BusRouteRecord,
+    val nearestStop: BusStopRecord?,
+    val nearestDistanceMeters: Double?,
+    val matchedStopName: String?
+) {
+    val id: String get() = route.routeKey
 }
 
 data class NearbyRouteRow(

@@ -375,6 +375,160 @@ class BusIndexStore(
         }
     }
 
+    /// Full Hong Kong offline SQLite search across all ~3,760 KMB/LWB/CTB routes (v0.8.0).
+    /// Ranked strictly by: exact routeNo -> prefix routeNo -> contains routeNo -> dest/orig -> passing stop.
+    fun searchAllRoutesHKWide(
+        query: String,
+        userLocation: GeoPoint? = null,
+        limit: Int = 50
+    ): List<HKWideRouteSearchResult> {
+        if (!hasLocalIndex) return emptyList()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val up = trimmed.uppercase(Locale.US)
+
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            data class RankedRoute(val route: BusRouteRecord, val rank: Int, val matchedStopName: String?)
+            val byKey = mutableMapOf<String, RankedRoute>()
+
+            // 1. Direct match on route_no / dest_zh / orig_zh
+            val routeContains = "%$up%"
+            val contains = "%$trimmed%"
+            val prefix = "$up%"
+            db.rawQuery(
+                """
+                SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins
+                FROM routes
+                WHERE UPPER(route_no) LIKE ? OR dest_zh LIKE ? OR orig_zh LIKE ?
+                ORDER BY
+                    CASE
+                        WHEN UPPER(route_no) = ? THEN 0
+                        WHEN UPPER(route_no) LIKE ? THEN 1
+                        ELSE 2
+                    END,
+                    CASE WHEN service_type = '1' THEN 0 ELSE 1 END,
+                    LENGTH(route_no), route_no
+                LIMIT 120
+                """.trimIndent(),
+                arrayOf(routeContains, contains, contains, up, prefix)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val r = parseRoute(c)
+                    val rUp = r.routeNo.uppercase(Locale.US)
+                    val rank = when {
+                        rUp == up -> 0
+                        rUp.startsWith(up) -> 1
+                        rUp.contains(up) -> 2
+                        else -> 3
+                    }
+                    byKey[r.routeKey] = RankedRoute(r, rank, null)
+                }
+            }
+
+            // 2. Passing stop name match (if query >= 2 chars and we still have room)
+            if (trimmed.length >= 2 && byKey.size < limit) {
+                db.rawQuery(
+                    """
+                    SELECT DISTINCT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                                    r.service_type, r.orig_zh, r.dest_zh, r.journey_mins, s.name_zh
+                    FROM stops s
+                    JOIN route_stops rs ON rs.stop_id = s.id
+                    JOIN routes r ON r.route_key = rs.route_key
+                    WHERE s.name_zh LIKE ? OR UPPER(s.name_en) LIKE ?
+                    LIMIT 80
+                    """.trimIndent(),
+                    arrayOf(contains, routeContains)
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val r = parseRoute(c)
+                        if (!byKey.containsKey(r.routeKey)) {
+                            byKey[r.routeKey] = RankedRoute(r, 4, c.getString(9))
+                        }
+                    }
+                }
+            }
+
+            // Deduplicate by (routeNo, bound, destZh) preferring serviceType "1"
+            val deduped = mutableMapOf<String, RankedRoute>()
+            for (item in byKey.values) {
+                val bound = item.route.boundKMB ?: item.route.boundCTB ?: item.route.destZh
+                val dk = "${item.route.routeNo.uppercase(Locale.US)}|$bound|${item.route.destZh}"
+                val ex = deduped[dk]
+                if (ex == null || (item.route.serviceType == "1" && ex.route.serviceType != "1")) {
+                    deduped[dk] = item
+                }
+            }
+
+            val shortlisted = deduped.values.sortedWith(
+                compareBy<RankedRoute> { it.rank }
+                    .thenBy { if (it.route.serviceType == "1") 0 else 1 }
+                    .thenBy { it.route.routeNo.length }
+                    .thenBy { it.route.routeNo }
+            ).take(limit)
+
+            val nearestByKey = mutableMapOf<String, Pair<BusStopRecord, Double>>()
+            if (userLocation != null && shortlisted.isNotEmpty()) {
+                val keysSql = shortlisted.joinToString(",") { "'${it.route.routeKey.replace("'", "''")}'" }
+                db.rawQuery(
+                    """
+                    SELECT rs.route_key, s.id, s.name_zh, s.name_en, s.lat, s.lng
+                    FROM route_stops rs
+                    JOIN stops s ON s.id = rs.stop_id
+                    WHERE rs.route_key IN ($keysSql)
+                    """.trimIndent(),
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val rk = c.getString(0)
+                        val stop = BusStopRecord(c.getString(1), c.getString(2), c.getString(3), c.getDouble(4), c.getDouble(5))
+                        val d = userLocation.distanceMetersTo(stop.point)
+                        val cur = nearestByKey[rk]
+                        if (cur == null || d < cur.second) {
+                            nearestByKey[rk] = stop to d
+                        }
+                    }
+                }
+            }
+
+            shortlisted.map { item ->
+                val near = nearestByKey[item.route.routeKey]
+                HKWideRouteSearchResult(
+                    route = item.route,
+                    nearestStop = near?.first,
+                    nearestDistanceMeters = near?.second,
+                    matchedStopName = item.matchedStopName
+                )
+            }
+        }
+    }
+
+    /// Returns all directions (Outbound / Inbound) for a given route number (preferring serviceType "1").
+    fun siblingDirections(route: BusRouteRecord): List<BusRouteRecord> {
+        if (!hasLocalIndex) return listOf(route)
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val all = mutableListOf<BusRouteRecord>()
+            db.rawQuery(
+                "SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins FROM routes WHERE UPPER(route_no) = ?",
+                arrayOf(route.routeNo.uppercase(Locale.US))
+            ).use { c ->
+                while (c.moveToNext()) all.add(parseRoute(c))
+            }
+            val byBoundDest = mutableMapOf<String, BusRouteRecord>()
+            for (r in all) {
+                val b = r.boundKMB ?: r.boundCTB ?: ""
+                val key = "$b|${r.destZh}"
+                val ex = byBoundDest[key]
+                if (ex == null || (r.serviceType == "1" && ex.serviceType != "1")) {
+                    byBoundDest[key] = r
+                }
+            }
+            byBoundDest.values.sortedWith(
+                compareByDescending<BusRouteRecord> { it.routeKey == route.routeKey }
+                    .thenBy { it.destZh }
+            )
+        }
+    }
+
     // MARK: - Route / Stop Search for Pinned Routes
     fun routeRecord(routeKey: String): BusRouteRecord? {
         if (!hasLocalIndex) return null
@@ -606,6 +760,7 @@ class BusIndexStore(
                 while (c.moveToNext()) {
                     val routeNo = c.getString(1)
                     if (blockedRoutes.contains(routeNo.uppercase(Locale.US))) continue
+                    if (BusRouteFilter.isNonCommuterRoute(routeNo)) continue
                     val co = BusOperator.fromRaw(c.getString(9)) ?: continue
                     val bStop = originMap[c.getString(10)] ?: continue
                     val aStop = destMap[c.getString(12)] ?: continue
@@ -620,6 +775,11 @@ class BusIndexStore(
                     )
                 }
             }
+
+            // Deduplicate by (routeNo, bound, serviceType) BEFORE fetching ETAs so special departures (serviceType != "1")
+            // NEVER overwrite the all-day main service ("1") before live ETAs are compared!
+            val straightOrigDest = origin.distanceMetersTo(destination)
+            val maxDirectPolyline = straightOrigDest * 2.2 + 1500.0
 
             val deduped = mutableMapOf<String, DirectRouteMatch>()
             for ((_, pairs) in grouped) {
@@ -636,14 +796,73 @@ class BusIndexStore(
                     totalRouteStops = best.totalStops,
                     fareHKD = best.fare
                 )
-                val key = "${match.route.routeNo}-${match.boardingStop.nameZh}"
+                val bound = match.route.boundKMB ?: match.route.boundCTB ?: ""
+                val key = "${match.route.routeNo.uppercase(Locale.US)}|$bound|${match.route.serviceType}"
+                val walkSum = origin.distanceMetersTo(match.boardingStop.point) +
+                    destination.distanceMetersTo(match.alightingStop.point)
                 val prev = deduped[key]
-                if (prev == null || (match.route.serviceType == "1" && prev.route.serviceType != "1")) {
+                if (prev == null) {
                     deduped[key] = match
+                } else {
+                    val prevWalk = origin.distanceMetersTo(prev.boardingStop.point) +
+                        destination.distanceMetersTo(prev.alightingStop.point)
+                    if (walkSum < prevWalk) {
+                        deduped[key] = match
+                    }
                 }
             }
-            deduped.values.toList()
+
+            // Direct-route polyline detour sanity check: drop massive circular/looping routes
+            deduped.values.filter { match ->
+                if (match.stopsBetween < 10) return@filter true
+                val poly = polylineDistanceMeters(
+                    db = db,
+                    routeKey = match.route.routeKey,
+                    co = match.route.operators.firstOrNull()?.rawKey ?: "kmb",
+                    boardingStopID = match.boardingStop.id,
+                    alightingStopID = match.alightingStop.id
+                )
+                poly == null || poly <= maxDirectPolyline
+            }
         }
+    }
+
+    private fun polylineDistanceMeters(
+        db: SQLiteDatabase,
+        routeKey: String,
+        co: String,
+        boardingStopID: String,
+        alightingStopID: String
+    ): Double? {
+        var started = false
+        var prev: GeoPoint? = null
+        var total = 0.0
+        db.rawQuery(
+            """
+            SELECT s.id, s.lat, s.lng
+            FROM route_stops rs
+            JOIN stops s ON s.id = rs.stop_id
+            WHERE rs.route_key = ? AND rs.co = ?
+            ORDER BY rs.seq ASC
+            """.trimIndent(),
+            arrayOf(routeKey, co)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val sid = c.getString(0)
+                val pt = GeoPoint(c.getDouble(1), c.getDouble(2))
+                if (!started) {
+                    if (sid == boardingStopID) {
+                        started = true
+                        prev = pt
+                    }
+                    continue
+                }
+                prev?.let { total += it.distanceMetersTo(pt) }
+                prev = pt
+                if (sid == alightingStopID) return total
+            }
+        }
+        return null
     }
 
     fun findOneTransferRoutes(
@@ -661,7 +880,9 @@ class BusIndexStore(
 
             val originMap = originStops.associateBy { it.id }
             val destMap = destStops.associateBy { it.id }
-            val maxDetourDist = origin.distanceMetersTo(destination) * 1.9 + 1800.0
+            val directDist = origin.distanceMetersTo(destination)
+            val maxDetourDist = directDist * 1.45 + 800.0
+            val isAirportTrip = BusRouteFilter.isInAirportZone(origin) || BusRouteFilter.isInAirportZone(destination)
 
             data class Leg1Board(
                 val route: BusRouteRecord, val co: BusOperator, val boardStop: BusStopRecord,
@@ -691,6 +912,8 @@ class BusIndexStore(
                 while (c.moveToNext()) {
                     val rNo = c.getString(1)
                     if (blockedRoutes.contains(rNo.uppercase(Locale.US))) continue
+                    if (BusRouteFilter.isNonCommuterRoute(rNo)) continue
+                    if (!isAirportTrip && BusRouteFilter.isAirportRoute(rNo)) continue
                     val co = BusOperator.fromRaw(c.getString(9)) ?: continue
                     val sid = c.getString(10)
                     val stop = originMap[sid] ?: continue
@@ -724,6 +947,8 @@ class BusIndexStore(
                 while (c.moveToNext()) {
                     val rNo = c.getString(1)
                     if (blockedRoutes.contains(rNo.uppercase(Locale.US))) continue
+                    if (BusRouteFilter.isNonCommuterRoute(rNo)) continue
+                    if (!isAirportTrip && BusRouteFilter.isAirportRoute(rNo)) continue
                     val co = BusOperator.fromRaw(c.getString(9)) ?: continue
                     val sid = c.getString(10)
                     val stop = destMap[sid] ?: continue
@@ -797,17 +1022,19 @@ class BusIndexStore(
                             for (node in nodes) {
                                 if (node.leg2.route.routeNo == l1.route.routeNo) continue
                                 val transferWalk = if (t1Stop.id == node.stop.id) 0.0 else t1Stop.point.distanceMetersTo(node.stop.point)
-                                if (transferWalk > 180.0) continue
+                                if (transferWalk > 250.0) continue
                                 val dT2ToDest = node.stop.point.distanceMetersTo(destination)
                                 if (dT2ToDest < 350.0) continue
+                                if (dT2ToDest >= directDist) continue
                                 if (dOrigToT1 + dT2ToDest > maxDetourDist) continue
 
                                 val stops1 = seq - l1.boardSeq
                                 val stops2 = node.stopsBetween
+                                if (stops1 + stops2 > 36) continue
                                 val score = l1.walkMeters * 2.2 + transferWalk * 3.0 + node.leg2.walkMeters * 2.2 +
                                     (stops1 + stops2) * 190.0 + (dOrigToT1 + dT2ToDest) * 0.45
 
-                                val pairKey = "${l1.route.routeNo}->${node.leg2.route.routeNo}"
+                                val pairKey = "${l1.route.routeNo.uppercase(Locale.US)}|${l1.route.serviceType}->${node.leg2.route.routeNo.uppercase(Locale.US)}|${node.leg2.route.serviceType}"
                                 val ex = bestByPair[pairKey]
                                 if (ex != null && ex.first <= score) continue
 

@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.StarBorder
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.transitapp.kumo.config.AppConstants
 import com.transitapp.kumo.model.*
 import com.transitapp.kumo.ui.RadarViewModel
 import com.transitapp.kumo.ui.components.OperatorBadge
@@ -37,8 +39,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.max
 
 private enum class NearbyMode(val label: String) {
     BY_ROUTE("按路線"),
@@ -55,14 +60,38 @@ fun NearbyBusScreen(
     val state by viewModel.uiState.collectAsState()
     val walkSpeed = state.preferences.walkingPace.metersPerMinute
 
-    var radiusMeters by remember { mutableDoubleStateOf(350.0) }
+    var radiusMeters by remember { mutableDoubleStateOf(200.0) }
     var viewMode by remember { mutableStateOf(NearbyMode.BY_ROUTE) }
     var searchQuery by remember { mutableStateOf("") }
-    var hideNoService by remember { mutableStateOf(false) }
+    var hideNoService by remember { mutableStateOf(true) }
     var rows by remember { mutableStateOf<List<NearbyRouteRow>>(emptyList()) }
+    var hkSearchResults by remember { mutableStateOf<List<HKWideRouteSearchResult>>(emptyList()) }
+    var isSearchingHK by remember { mutableStateOf(false) }
+    var lastUserLocation by remember { mutableStateOf<GeoPoint?>(state.snapshot?.userLocation) }
+    var selectedHKRoute by remember { mutableStateOf<BusRouteRecord?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var statusNote by remember { mutableStateOf<String?>(null) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val isHKSearchActive = searchQuery.trim().isNotEmpty()
+
+    // Debounced (200ms) HK-wide offline SQLite route search
+    LaunchedEffect(searchQuery, state.hasIndex, lastUserLocation) {
+        val q = searchQuery.trim()
+        if (q.isEmpty() || !state.hasIndex) {
+            hkSearchResults = emptyList()
+            isSearchingHK = false
+            return@LaunchedEffect
+        }
+        isSearchingHK = true
+        delay(200)
+        val loc = lastUserLocation ?: viewModel.engine.prefsStore.loadLastLocation()
+        val results = withContext(Dispatchers.IO) {
+            viewModel.engine.indexStore.searchAllRoutesHKWide(q, loc, limit = 50)
+        }
+        hkSearchResults = results
+        isSearchingHK = false
+    }
 
     LaunchedEffect(radiusMeters, refreshSignal, state.hasIndex, walkSpeed) {
         if (!state.hasIndex) {
@@ -81,6 +110,7 @@ fun NearbyBusScreen(
             isLoading = false
             return@LaunchedEffect
         }
+        lastUserLocation = pt
         if (loc.usedCachedFallback) {
             statusNote = "使用上次快取位置"
         }
@@ -148,14 +178,8 @@ fun NearbyBusScreen(
         isLoading = false
     }
 
-    val filtered = remember(rows, hideNoService, searchQuery) {
-        val base = if (hideNoService) rows.filter { it.arrivals.isNotEmpty() || !it.etaLoaded } else rows
-        val q = searchQuery.trim()
-        if (q.isEmpty()) base else base.filter {
-            it.item.route.routeNo.contains(q, true) ||
-                it.item.route.destZh.contains(q, true) ||
-                it.item.boardingStop.nameZh.contains(q, true)
-        }
+    val filtered = remember(rows, hideNoService) {
+        if (hideNoService) rows.filter { it.arrivals.isNotEmpty() } else rows
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -167,7 +191,7 @@ fun NearbyBusScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp, vertical = 4.dp)
         ) {
-            listOf(200.0, 350.0, 500.0).forEach { r ->
+            listOf(150.0, 250.0, 400.0).forEach { r ->
                 val selected = radiusMeters == r
                 Box(
                     modifier = Modifier
@@ -227,7 +251,7 @@ fun NearbyBusScreen(
                 Icon(Icons.Rounded.Search, null, tint = tokens.textMuted, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
                 Box(Modifier.weight(1f)) {
-                    if (searchQuery.isEmpty()) Text("篩選路線、方向或站名…", color = tokens.textMuted, fontSize = 13.sp)
+                    if (searchQuery.isEmpty()) Text("搜尋全港路線號、目的地或站名（如 968、60X）…", color = tokens.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BasicTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -259,7 +283,92 @@ fun NearbyBusScreen(
             }
         }
 
-        if (isLoading && rows.isEmpty()) {
+        if (isHKSearchActive) {
+            when {
+                isSearchingHK && hkSearchResults.isEmpty() -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(color = tokens.accentSkyDeep)
+                            Text("正在檢索全港巴士路線…", color = tokens.textSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
+                hkSearchResults.isEmpty() -> {
+                    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            "全港離線資料庫中找不到「${searchQuery.trim()}」相關路線",
+                            color = tokens.textSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        item(key = "hk_hdr") {
+                            Text(
+                                text = "全港離線搜尋結果（共 ${hkSearchResults.size} 條 · 點擊查看完整站表與實時班次）",
+                                color = tokens.textMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
+                        items(hkSearchResults, key = { it.id }) { res ->
+                            val subtitle = when {
+                                res.nearestStop != null && res.nearestDistanceMeters != null && res.nearestDistanceMeters <= 1200.0 -> {
+                                    val walkMin = max(1, ceil((res.nearestDistanceMeters * AppConstants.DETOUR_MULTIPLIER) / walkSpeed).toInt())
+                                    "最近：${res.nearestStop.nameZh} · 步行約 $walkMin 分"
+                                }
+                                res.matchedStopName != null -> "途經：${res.matchedStopName} · 由 ${res.route.origZh} 開出"
+                                else -> "由 ${res.route.origZh} 開出"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(tokens.cardSurface)
+                                    .border(1.dp, tokens.border, RoundedCornerShape(20.dp))
+                                    .clickable { selectedHKRoute = res.route }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                OperatorBadge(
+                                    routeNo = res.route.routeNo,
+                                    operatorKind = res.route.operatorKind,
+                                    tokens = tokens,
+                                    compact = true,
+                                    minWidth = 54.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = "往 ${res.route.destZh}",
+                                        color = tokens.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        color = tokens.textMuted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                                    )
+                                }
+                                Icon(Icons.Rounded.ChevronRight, null, tint = tokens.textMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (isLoading && rows.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = tokens.accentSkyDeep)
             }
@@ -304,6 +413,17 @@ fun NearbyBusScreen(
                 }
             }
         }
+    }
+
+    selectedHKRoute?.let { route ->
+        RouteDetailDialog(
+            initialRoute = route,
+            userLocation = lastUserLocation ?: viewModel.engine.prefsStore.loadLastLocation(),
+            viewModel = viewModel,
+            tokens = tokens,
+            onDismiss = { selectedHKRoute = null },
+            onQuickPin = onQuickPin
+        )
     }
 }
 

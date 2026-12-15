@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
@@ -360,6 +361,7 @@ fun RouteCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (candidate.arrivals.isEmpty()) 0.72f else 1f)
             .clip(cardShape)
             .background(tokens.cardSurface)
             .border(1.dp, if (isHero) tokens.borderStrong else tokens.border, cardShape)
@@ -414,6 +416,13 @@ fun RouteCard(
                             text = "最快方案",
                             fg = if (tokens.isDark) tokens.textSecondary else tokens.accentSakuraDeep,
                             bg = if (tokens.isDark) tokens.controlSurface else tokens.accentSakuraSoft
+                        )
+                    }
+                    if (candidate.isSpecialService) {
+                        SmallStatusPill(
+                            text = "特別班",
+                            fg = tokens.statusWarning,
+                            bg = if (tokens.isDark) tokens.elevatedSurface else tokens.recessedSurface
                         )
                     }
                     candidate.formattedFare?.let { fare ->
