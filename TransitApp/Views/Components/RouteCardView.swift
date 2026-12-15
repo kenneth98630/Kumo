@@ -188,6 +188,7 @@ struct RouteCardView: View {
             x: 0,
             y: isHero ? tokens.shadowY : 4
         )
+        .opacity(candidate.arrivals.isEmpty ? 0.72 : 1.0)
     }
 
     @ViewBuilder
@@ -248,6 +249,17 @@ struct RouteCardView: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(Capsule().fill(tokens.isDark ? tokens.controlSurface : tokens.accentSakuraSoft))
+                .fixedSize()
+        }
+
+        if candidate.isSpecialService {
+            Text("特別班")
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(tokens.statusWarning)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(tokens.isDark ? tokens.elevatedSurface : tokens.recessedSurface))
+                .overlay(Capsule().strokeBorder(tokens.border, lineWidth: 1))
                 .fixedSize()
         }
 

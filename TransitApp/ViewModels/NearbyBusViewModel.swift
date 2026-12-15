@@ -52,18 +52,21 @@ struct NearbyStopGroup: Identifiable {
 
 @MainActor
 final class NearbyBusViewModel: ObservableObject {
-    @Published var radiusMeters: Double = 350.0
+    @Published var radiusMeters: Double = 200.0
     @Published var viewMode: NearbyViewMode = .byRoute
     @Published var searchQuery: String = ""
-    @Published var hideNoService: Bool = false
+    @Published var hideNoService: Bool = true
     @Published var rows: [NearbyRouteRow] = []
+    @Published var hkSearchResults: [HKWideRouteSearchResult] = []
+    @Published var isSearchingHK: Bool = false
+    @Published var lastUserLocation: GeoPoint? = nil
     @Published var isLoading: Bool = false
     @Published var loadingItemIDs: Set<String> = []
     @Published var updatedAt: Date = Date()
     @Published var statusNote: String? = nil
 
     private var lastFetchedAt: Date? = nil
-    private var lastFetchedRadius: Double = 350.0
+    private var lastFetchedRadius: Double = 200.0
     private var rawItems: [NearbyRouteItem] = []
     private var arrivalsByItemID: [String: [BusArrival]] = [:]
     private var loadedItemIDs = Set<String>()
@@ -76,8 +79,12 @@ final class NearbyBusViewModel: ObservableObject {
     private let etaClient = BusETAClient.shared
     private let indexStore = BusIndexStore.shared
 
+    var isHKSearchActive: Bool {
+        !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var filteredRows: [NearbyRouteRow] {
-        let base = hideNoService ? rows.filter { !$0.arrivals.isEmpty || !$0.etaLoaded } : rows
+        let base = hideNoService ? rows.filter { !$0.arrivals.isEmpty } : rows
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return base }
         return base.filter { row in
@@ -133,6 +140,7 @@ final class NearbyBusViewModel: ObservableObject {
                 self.isLoading = false
                 return
             }
+            self.lastUserLocation = userPoint
 
             let items = self.indexStore.findNearbyRoutes(around: userPoint, radiusMeters: targetRadius)
             guard !Task.isCancelled && gen == self.loadGeneration else { return }
@@ -208,26 +216,27 @@ final class NearbyBusViewModel: ObservableObject {
         await task.value
     }
 
-    /// Immediately prioritizes fetching ETAs for CTB routes matching the search query
-    /// (bypassing the initial 12-route lazy cap).
+    /// Debounced (200ms) full-Hong-Kong offline SQLite route search across all ~3,760 routes.
     func handleSearchQueryChanged(_ query: String) {
         searchFetchTask?.cancel()
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
-
-        let unloadedMatchingCTB = rawItems.filter { item in
-            guard !loadedItemIDs.contains(item.id), item.ctbStopID != nil else { return false }
-            return item.route.routeNo.localizedCaseInsensitiveContains(q) ||
-                item.route.destZh.localizedCaseInsensitiveContains(q) ||
-                item.boardingStop.nameZh.localizedCaseInsensitiveContains(q)
+        guard !q.isEmpty else {
+            hkSearchResults = []
+            isSearchingHK = false
+            return
         }
-        guard !unloadedMatchingCTB.isEmpty else { return }
 
+        isSearchingHK = true
+        let loc = lastUserLocation ?? AppGroupStore.shared.loadLastLocation()
         searchFetchTask = Task {
-            try? await Task.sleep(nanoseconds: 180_000_000)
+            try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled else { return }
-            await fetchAndMergeCTB(for: Array(unloadedMatchingCTB.prefix(16)))
-            rebuildRows()
+            let results = await Task.detached(priority: .userInitiated) { [indexStore] in
+                indexStore.searchAllRoutesHKWide(query: q, userLocation: loc, limit: 50)
+            }.value
+            guard !Task.isCancelled else { return }
+            self.hkSearchResults = results
+            self.isSearchingHK = false
         }
     }
 

@@ -43,6 +43,14 @@ struct NearbyRouteItem: Identifiable, Hashable {
     let fare: Double?
 }
 
+struct HKWideRouteSearchResult: Identifiable, Hashable {
+    var id: String { route.routeKey }
+    let route: BusRouteRecord
+    let nearestStop: BusStopRecord?
+    let nearestDistanceMeters: Double?
+    let matchedStopName: String?
+}
+
 struct TransferRouteSuggestion: Identifiable, Hashable {
     var id: String { route.routeKey }
     let route: BusRouteRecord
@@ -978,6 +986,186 @@ final class BusIndexStore {
             .map { $0 }
     }
 
+    /// Full Hong Kong offline SQLite search across all ~3,760 KMB/LWB/CTB routes.
+    /// Ranked strictly by: exact routeNo -> prefix routeNo -> dest/orig match -> passing stop match.
+    func searchAllRoutesHKWide(
+        query: String,
+        userLocation: GeoPoint? = nil,
+        limit: Int = 50
+    ) -> [HKWideRouteSearchResult] {
+        guard let db = openReadOnlyDatabase() else { return [] }
+        defer { sqlite3_close(db) }
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let up = trimmed.uppercased()
+
+        struct RankedRoute {
+            let route: BusRouteRecord
+            let rank: Int
+            let matchedStopName: String?
+        }
+
+        var byKey: [String: RankedRoute] = [:]
+
+        // 1. Direct match on route_no / dest_zh / orig_zh
+        let routeSQL = """
+        SELECT route_key, route_no, co_csv, bound_kmb, bound_ctb, service_type, orig_zh, dest_zh, journey_mins
+        FROM routes
+        WHERE UPPER(route_no) LIKE ? OR dest_zh LIKE ? OR orig_zh LIKE ?
+        ORDER BY
+            CASE
+                WHEN UPPER(route_no) = ? THEN 0
+                WHEN UPPER(route_no) LIKE ? THEN 1
+                ELSE 2
+            END,
+            CASE WHEN service_type = '1' THEN 0 ELSE 1 END,
+            LENGTH(route_no), route_no
+        LIMIT 120;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, routeSQL, -1, &stmt, nil) == SQLITE_OK {
+            let containsPattern = "%\(trimmed)%"
+            let routeContainsPattern = "%\(up)%"
+            let prefixPattern = "\(up)%"
+            sqlite3_bind_text(stmt, 1, routeContainsPattern, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 2, containsPattern, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 3, containsPattern, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 4, up, -1, sqliteTransient)
+            sqlite3_bind_text(stmt, 5, prefixPattern, -1, sqliteTransient)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let r = parseRoute(stmt: stmt)
+                let rUp = r.routeNo.uppercased()
+                let rank: Int
+                if rUp == up {
+                    rank = 0
+                } else if rUp.hasPrefix(up) {
+                    rank = 1
+                } else if rUp.contains(up) {
+                    rank = 2
+                } else {
+                    rank = 3
+                }
+                byKey[r.routeKey] = RankedRoute(route: r, rank: rank, matchedStopName: nil)
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        // 2. Passing stop name match (if query >= 2 chars and we still have room)
+        if trimmed.count >= 2 && byKey.count < limit {
+            let stopSQL = """
+            SELECT DISTINCT r.route_key, r.route_no, r.co_csv, r.bound_kmb, r.bound_ctb,
+                            r.service_type, r.orig_zh, r.dest_zh, r.journey_mins, s.name_zh
+            FROM stops s
+            JOIN route_stops rs ON rs.stop_id = s.id
+            JOIN routes r ON r.route_key = rs.route_key
+            WHERE s.name_zh LIKE ? OR UPPER(s.name_en) LIKE ?
+            LIMIT 80;
+            """
+            stmt = nil
+            if sqlite3_prepare_v2(db, stopSQL, -1, &stmt, nil) == SQLITE_OK {
+                let zhPat = "%\(trimmed)%"
+                let enPat = "%\(up)%"
+                sqlite3_bind_text(stmt, 1, zhPat, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, enPat, -1, sqliteTransient)
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let r = parseRoute(stmt: stmt)
+                    if byKey[r.routeKey] == nil {
+                        let stopName = columnString(stmt, 9)
+                        byKey[r.routeKey] = RankedRoute(route: r, rank: 4, matchedStopName: stopName)
+                    }
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+
+        // Deduplicate by (routeNo, bound) preferring primary serviceType "1" for clean search listing
+        var deduped: [String: RankedRoute] = [:]
+        for item in byKey.values {
+            let bound = item.route.boundKMB ?? item.route.boundCTB ?? item.route.destZh
+            let dk = "\(item.route.routeNo.uppercased())|\(bound)|\(item.route.destZh)"
+            if let existing = deduped[dk] {
+                if item.route.serviceType == "1" && existing.route.serviceType != "1" {
+                    deduped[dk] = item
+                }
+            } else {
+                deduped[dk] = item
+            }
+        }
+
+        let sorted = deduped.values.sorted { lhs, rhs in
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            if lhs.route.serviceType != rhs.route.serviceType {
+                return lhs.route.serviceType == "1"
+            }
+            if lhs.route.routeNo.count != rhs.route.routeNo.count {
+                return lhs.route.routeNo.count < rhs.route.routeNo.count
+            }
+            return lhs.route.routeNo < rhs.route.routeNo
+        }.prefix(limit)
+
+        let shortlisted = Array(sorted)
+        var nearestByRouteKey: [String: (BusStopRecord, Double)] = [:]
+        if let userLocation, !shortlisted.isEmpty {
+            let keysSQL = shortlisted.map { "'\($0.route.routeKey.replacingOccurrences(of: "'", with: "''"))'" }.joined(separator: ",")
+            let nearSQL = """
+            SELECT rs.route_key, s.id, s.name_zh, s.name_en, s.lat, s.lng
+            FROM route_stops rs
+            JOIN stops s ON s.id = rs.stop_id
+            WHERE rs.route_key IN (\(keysSQL));
+            """
+            stmt = nil
+            if sqlite3_prepare_v2(db, nearSQL, -1, &stmt, nil) == SQLITE_OK {
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let rk = columnString(stmt, 0)
+                    let stop = BusStopRecord(
+                        id: columnString(stmt, 1),
+                        nameZh: columnString(stmt, 2),
+                        nameEn: columnString(stmt, 3),
+                        lat: sqlite3_column_double(stmt, 4),
+                        lng: sqlite3_column_double(stmt, 5)
+                    )
+                    let d = userLocation.distanceMeters(to: stop.point)
+                    if let cur = nearestByRouteKey[rk], cur.1 <= d { continue }
+                    nearestByRouteKey[rk] = (stop, d)
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+
+        return shortlisted.map { item in
+            let near = nearestByRouteKey[item.route.routeKey]
+            return HKWideRouteSearchResult(
+                route: item.route,
+                nearestStop: near?.0,
+                nearestDistanceMeters: near?.1,
+                matchedStopName: item.matchedStopName
+            )
+        }
+    }
+
+    /// Returns all directions (Outbound / Inbound) for a given route number (preferring serviceType "1").
+    func siblingDirections(for route: BusRouteRecord) -> [BusRouteRecord] {
+        let all = fetchRoutesByNumber(route.routeNo)
+        var byBoundDest: [String: BusRouteRecord] = [:]
+        for r in all {
+            let b = r.boundKMB ?? r.boundCTB ?? ""
+            let key = "\(b)|\(r.destZh)"
+            if let existing = byBoundDest[key] {
+                if r.serviceType == "1" && existing.serviceType != "1" {
+                    byBoundDest[key] = r
+                }
+            } else {
+                byBoundDest[key] = r
+            }
+        }
+        return byBoundDest.values.sorted { lhs, rhs in
+            if lhs.routeKey == route.routeKey { return true }
+            if rhs.routeKey == route.routeKey { return false }
+            return lhs.destZh < rhs.destZh
+        }
+    }
+
     func searchRoutes(query: String, limit: Int = 40) -> [BusRouteRecord] {
         guard let db = openReadOnlyDatabase() else { return [] }
         defer { sqlite3_close(db) }
@@ -1149,6 +1337,7 @@ final class BusIndexStore {
                 let routeKey = columnString(stmt, 0)
                 let routeNo = columnString(stmt, 1)
                 if blockedRoutes.contains(routeNo.uppercased()) { continue }
+                if BusRouteFilter.isNonCommuterRoute(routeNo) { continue }
 
                 let coCSV = columnString(stmt, 2)
                 let operators = coCSV.split(separator: ",").compactMap { BusOperator(rawValue: String($0)) }
@@ -1218,12 +1407,21 @@ final class BusIndexStore {
             )
         }
 
-        // Deduplicate by routeNo + boardingStopName (keep shortest walk / primary serviceType "1")
+        // Deduplicate by (routeNo, bound, serviceType) BEFORE fetching ETAs so special departures (serviceType != "1")
+        // NEVER overwrite the all-day main service ("1") before live ETAs are compared!
+        let straightOrigDest = origin.distanceMeters(to: destination)
+        let maxDirectPolyline = straightOrigDest * 2.2 + 1500.0
+
         var deduped: [String: DirectRouteMatch] = [:]
         for match in matches {
-            let key = "\(match.route.routeNo)-\(match.boardingStop.nameZh)"
+            let bound = match.route.boundKMB ?? match.route.boundCTB ?? ""
+            let key = "\(match.route.routeNo.uppercased())|\(bound)|\(match.route.serviceType)"
+            let walkSum = origin.distanceMeters(to: match.boardingStop.point)
+                + destination.distanceMeters(to: match.alightingStop.point)
             if let existing = deduped[key] {
-                if match.route.serviceType == "1" && existing.route.serviceType != "1" {
+                let existingWalk = origin.distanceMeters(to: existing.boardingStop.point)
+                    + destination.distanceMeters(to: existing.alightingStop.point)
+                if walkSum < existingWalk {
                     deduped[key] = match
                 }
             } else {
@@ -1231,7 +1429,68 @@ final class BusIndexStore {
             }
         }
 
-        return Array(deduped.values)
+        // Direct-route polyline detour sanity check: drop massive circular/looping routes
+        let filtered = deduped.values.filter { match in
+            guard match.stopsBetween >= 10 else { return true }
+            let poly = polylineDistanceMeters(
+                db: db,
+                routeKey: match.route.routeKey,
+                co: match.route.operators.first?.rawValue ?? "kmb",
+                boardingStopID: match.boardingStop.id,
+                alightingStopID: match.alightingStop.id
+            )
+            if let poly, poly > maxDirectPolyline {
+                return false
+            }
+            return true
+        }
+
+        return Array(filtered)
+    }
+
+    /// Computes cumulative stop-to-stop polyline distance between boarding and alighting stops of a direct route.
+    private func polylineDistanceMeters(
+        db: OpaquePointer,
+        routeKey: String,
+        co: String,
+        boardingStopID: String,
+        alightingStopID: String
+    ) -> Double? {
+        let sql = """
+        SELECT s.id, s.lat, s.lng
+        FROM route_stops rs
+        JOIN stops s ON s.id = rs.stop_id
+        WHERE rs.route_key = ? AND rs.co = ?
+        ORDER BY rs.seq ASC;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, routeKey, -1, sqliteTransient)
+        sqlite3_bind_text(stmt, 2, co, -1, sqliteTransient)
+
+        var started = false
+        var prev: GeoPoint?
+        var total = 0.0
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let sid = columnString(stmt, 0)
+            let pt = GeoPoint(latitude: sqlite3_column_double(stmt, 1), longitude: sqlite3_column_double(stmt, 2))
+            if !started {
+                if sid == boardingStopID {
+                    started = true
+                    prev = pt
+                }
+                continue
+            }
+            if let p = prev {
+                total += p.distanceMeters(to: pt)
+            }
+            prev = pt
+            if sid == alightingStopID {
+                return total
+            }
+        }
+        return nil
     }
 
     /// Finds 1-transfer KMB/CTB combinations (Leg 1 -> Transfer Hub within 180m -> Leg 2 -> Destination)
@@ -1253,7 +1512,8 @@ final class BusIndexStore {
         let originMap = Dictionary(uniqueKeysWithValues: originStops.map { ($0.id, $0) })
         let destMap = Dictionary(uniqueKeysWithValues: destStops.map { ($0.id, $0) })
         let directDist = origin.distanceMeters(to: destination)
-        let maxDetourDist = directDist * 1.9 + 1800.0
+        let maxDetourDist = directDist * 1.45 + 800.0
+        let isAirportTrip = BusRouteFilter.isInAirportZone(origin) || BusRouteFilter.isInAirportZone(destination)
 
         struct Leg1Board {
             let route: BusRouteRecord
@@ -1297,6 +1557,8 @@ final class BusIndexStore {
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let routeNo = columnString(stmt, 1)
                 if blockedRoutes.contains(routeNo.uppercased()) { continue }
+                if BusRouteFilter.isNonCommuterRoute(routeNo) { continue }
+                if !isAirportTrip && BusRouteFilter.isAirportRoute(routeNo) { continue }
                 guard let co = BusOperator(rawValue: columnString(stmt, 9)) else { continue }
                 let stopID = columnString(stmt, 10)
                 guard let bStop = originMap[stopID] else { continue }
@@ -1343,6 +1605,8 @@ final class BusIndexStore {
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let routeNo = columnString(stmt, 1)
                 if blockedRoutes.contains(routeNo.uppercased()) { continue }
+                if BusRouteFilter.isNonCommuterRoute(routeNo) { continue }
+                if !isAirportTrip && BusRouteFilter.isAirportRoute(routeNo) { continue }
                 guard let co = BusOperator(rawValue: columnString(stmt, 9)) else { continue }
                 let stopID = columnString(stmt, 10)
                 guard let aStop = destMap[stopID] else { continue }
@@ -1480,14 +1744,18 @@ final class BusIndexStore {
                             let transferWalk = (t1Stop.id == node.stop.id)
                                 ? 0.0
                                 : t1Stop.point.distanceMeters(to: node.stop.point)
-                            if transferWalk > 180.0 { continue }
+                            if transferWalk > 250.0 { continue }
 
                             let dT2ToDest = node.stop.point.distanceMeters(to: destination)
                             if dT2ToDest < 350 { continue }
+                            // Strict geographic sanity: Leg 1 alighting must move closer to destination & stay within 1.45x + 800m detour
+                            if dT2ToDest >= directDist { continue }
                             if dOrigToT1 + dT2ToDest > maxDetourDist { continue }
 
                             let stops1 = seq - l1.boardSeq
                             let stops2 = node.stopsBetween
+                            if stops1 + stops2 > 36 { continue }
+
                             // Lower score = better transfer combination
                             let score = l1.walkMeters * 2.2
                                 + transferWalk * 3.0
@@ -1495,7 +1763,7 @@ final class BusIndexStore {
                                 + Double(stops1 + stops2) * 190.0
                                 + (dOrigToT1 + dT2ToDest) * 0.45
 
-                            let pairKey = "\(l1.route.routeNo)->\(node.leg2.route.routeNo)"
+                            let pairKey = "\(l1.route.routeNo.uppercased())|\(l1.route.serviceType)->\(node.leg2.route.routeNo.uppercased())|\(node.leg2.route.serviceType)"
                             if let existing = bestByPair[pairKey], existing.score <= score {
                                 continue
                             }

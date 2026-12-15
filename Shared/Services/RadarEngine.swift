@@ -159,6 +159,8 @@ final class RadarEngine {
 
         let alreadyAtDestination = userPoint.distanceMeters(to: destination.coordinate) < 250.0
         let blockedSet = Set(prefs.blockedRoutes.map { $0.trimmingCharacters(in: .whitespaces).uppercased() })
+        let searchRadius = max(prefs.walkRadiusMeters, 700.0)
+        let isAirportTrip = BusRouteFilter.isInAirportZone(userPoint) || BusRouteFilter.isInAirportZone(destination.coordinate)
 
         var directMatches: [DirectRouteMatch] = []
         var transferMatches: [TransferRouteMatch] = []
@@ -168,19 +170,18 @@ final class RadarEngine {
                 directMatches = try indexStore.findDirectRoutes(
                     from: userPoint,
                     to: destination.coordinate,
-                    radiusMeters: prefs.walkRadiusMeters,
+                    radiusMeters: searchRadius,
                     blockedRoutes: blockedSet
                 )
-                // Automatically compute 1-transfer fallback when direct options are scarce (< 3)
-                if directMatches.count < 3 {
-                    transferMatches = try indexStore.findOneTransferRoutes(
-                        from: userPoint,
-                        to: destination.coordinate,
-                        radiusMeters: prefs.walkRadiusMeters,
-                        blockedRoutes: blockedSet,
-                        maxResults: 6
-                    )
-                }
+                // Always evaluate efficient 1-transfer candidates alongside direct routes
+                // so fast 1-transfer options (saving >= 5 min) can compete fairly.
+                transferMatches = try indexStore.findOneTransferRoutes(
+                    from: userPoint,
+                    to: destination.coordinate,
+                    radiusMeters: searchRadius,
+                    blockedRoutes: blockedSet,
+                    maxResults: 6
+                )
             } catch {
                 if activePinned.isEmpty {
                     let snap = RadarSnapshot(
@@ -251,13 +252,18 @@ final class RadarEngine {
             }
         }
 
+        // Prioritize serviceType == "1" first in shortlist while keeping up to 16 candidates
+        // so special serviceTypes can also fetch ETAs and be smartly merged AFTER ETA retrieval.
         let shortlistedDirect = dedupedDirectMatches
-            .sorted {
-                let d1 = userPoint.distanceMeters(to: $0.boardingStop.point) + Double($0.stopsBetween) * 180.0
-                let d2 = userPoint.distanceMeters(to: $1.boardingStop.point) + Double($1.stopsBetween) * 180.0
+            .sorted { lhs, rhs in
+                let d1 = userPoint.distanceMeters(to: lhs.boardingStop.point) + Double(lhs.stopsBetween) * 180.0
+                let d2 = userPoint.distanceMeters(to: rhs.boardingStop.point) + Double(rhs.stopsBetween) * 180.0
+                if abs(d1 - d2) < 120, lhs.route.serviceType != rhs.route.serviceType {
+                    return lhs.route.serviceType == "1"
+                }
                 return d1 < d2
             }
-            .prefix(10)
+            .prefix(16)
 
         // Fetch Pinned + Direct + 1-Transfer ETAs concurrently
         async let pinnedTask = fetchPinnedCandidates(
@@ -275,7 +281,12 @@ final class RadarEngine {
                     let arrivals = await self.etaClient.fetchArrivals(for: match)
                     let walkTo = userPoint.distanceMeters(to: match.boardingStop.point)
                     let walkFrom = destination.coordinate.distanceMeters(to: match.alightingStop.point)
-                    let rideMins = self.estimateRideMinutes(match: match)
+                    let rideMins = BusRouteFilter.estimatedRideMinutes(
+                        from: match.boardingStop.point,
+                        to: match.alightingStop.point,
+                        stopCount: match.stopsBetween
+                    )
+                    let boundKey = match.route.boundKMB ?? match.route.boundCTB ?? ""
 
                     return RadarCandidate(
                         routeKey: match.route.routeKey,
@@ -296,7 +307,9 @@ final class RadarEngine {
                         isTransferRelay: false,
                         walkSpeedMetersPerMinute: walkSpeed,
                         fare: match.fare,
-                        isEstimatedFare: false
+                        isEstimatedFare: false,
+                        serviceType: match.route.serviceType,
+                        boundKey: boundKey
                     )
                 }
             }
@@ -306,17 +319,20 @@ final class RadarEngine {
                     let arrivals = await self.etaClient.fetchArrivals(for: tMatch.firstLeg)
                     let walkTo = userPoint.distanceMeters(to: tMatch.firstLeg.boardingStop.point)
                     let walkFrom = destination.coordinate.distanceMeters(to: tMatch.finalAlightStop.point)
-                    let ride1 = self.estimateRideMinutes(match: tMatch.firstLeg)
-                    let ride2 = self.estimateLegRideMinutes(
-                        route: tMatch.secondRoute,
-                        fromStop: tMatch.transferBoardStop,
-                        toStop: tMatch.finalAlightStop,
-                        stopsBetween: tMatch.secondStopsBetween,
-                        totalStops: tMatch.secondTotalRouteStops
+                    let ride1 = BusRouteFilter.estimatedRideMinutes(
+                        from: tMatch.firstLeg.boardingStop.point,
+                        to: tMatch.transferAlightStop.point,
+                        stopCount: tMatch.firstLeg.stopsBetween
+                    )
+                    let ride2 = BusRouteFilter.estimatedRideMinutes(
+                        from: tMatch.transferBoardStop.point,
+                        to: tMatch.finalAlightStop.point,
+                        stopCount: tMatch.secondStopsBetween
                     )
                     let transferWalkMin = max(0.0, (tMatch.transferWalkMeters * AppConstants.detourMultiplier) / walkSpeed)
                     let transferWaitBuffer = 6.0
                     let totalRide = ride1 + transferWalkMin + transferWaitBuffer + ride2
+                    let boundKey = tMatch.firstLeg.route.boundKMB ?? tMatch.firstLeg.route.boundCTB ?? ""
 
                     let transferInfo = TransferLegInfo(
                         secondRouteNo: tMatch.secondRoute.routeNo,
@@ -350,7 +366,9 @@ final class RadarEngine {
                         isTransferRelay: false,
                         walkSpeedMetersPerMinute: walkSpeed,
                         fare: combinedTransferFare.fare,
-                        isEstimatedFare: combinedTransferFare.isEstimated
+                        isEstimatedFare: combinedTransferFare.isEstimated,
+                        serviceType: tMatch.firstLeg.route.serviceType,
+                        boundKey: boundKey
                     )
                 }
             }
@@ -363,26 +381,31 @@ final class RadarEngine {
         }
 
         let pinnedCandidates = await pinnedTask
-        let radarCandidates = await radarTask
+        let rawRadarCandidates = await radarTask
 
-        // Filter radar candidates without active ETAs unless all are empty
-        let activeRadar = radarCandidates.filter { !$0.arrivals.isEmpty }
-        let radarPool = activeRadar.isEmpty ? radarCandidates : activeRadar
+        // 1. Post-ETA smart merge across serviceTypes (never let dead special departure overwrite main "1"!)
+        let mergedRadar = Self.mergeServiceTypesAfterETA(rawRadarCandidates, at: now)
 
-        let sortedRadar = Self.sortRadarCandidates(
-            radarPool,
+        // 2. Separate live-ETA routes vs no-ETA routes (hide no-ETA non-pinned routes into collapsible footer!)
+        let activeRadar = mergedRadar.filter { !$0.arrivals.isEmpty }
+        let hiddenNoETARadar = mergedRadar.filter { $0.arrivals.isEmpty }
+
+        // 3. Apply 4-layer sanity pruning (airport/non-commuter, stop caps, fare outlier cap, relative time & top 8)
+        let prunedActiveRadar = Self.applySanityPruning(
+            activeRadar,
+            isAirportTrip: isAirportTrip,
             sortMode: prefs.sortMode,
             sortStrategy: prefs.sortStrategy,
             at: now
         )
 
-        // Pinned routes ALWAYS go first, followed by radar recommendations
-        let combined = pinnedCandidates + sortedRadar
+        // Pinned routes ALWAYS go first (with no-ETA pinned routes placed at the bottom of the pinned block)
+        let combined = pinnedCandidates + prunedActiveRadar
 
         let hasAnyActiveETA = combined.contains { !$0.arrivals.isEmpty }
         let statusMsg: String?
-        if !hasAnyActiveETA && !combined.isEmpty {
-            statusMsg = "附近暫無直達尾班車或服務時間已過"
+        if !hasAnyActiveETA && (!combined.isEmpty || !hiddenNoETARadar.isEmpty) {
+            statusMsg = "附近暫無實時班次（可能已收車或尾班車已過）"
         } else if usedCached {
             statusMsg = "使用上次位置 · 點右上刷新"
         } else {
@@ -398,7 +421,8 @@ final class RadarEngine {
             candidates: combined,
             statusMessage: statusMsg,
             indexVersion: indexMeta?.version,
-            distantPinnedCount: distantPinnedCount
+            distantPinnedCount: distantPinnedCount,
+            hiddenNoETACandidates: hiddenNoETARadar
         )
         store.saveSnapshot(snapshot, source: source)
         return snapshot
@@ -409,6 +433,130 @@ final class RadarEngine {
         let distToLeg2 = userPoint.distanceMeters(to: leg2.boardingPoint)
         let distToLeg1 = userPoint.distanceMeters(to: pinned.boardingPoint)
         return distToLeg2 <= 250.0 && (distToLeg1 > 500.0 || distToLeg2 * 2.5 < distToLeg1)
+    }
+
+    /// Post-ETA merge across multiple `serviceType`s of the same `(routeNo, boundKey, transferSecondRouteNo)`:
+    /// - Any special service (`serviceType != "1"`) with NO live ETA is dropped immediately.
+    /// - If main service (`"1"`) has a live ETA, keep `"1"` UNLESS a special service has a strictly earlier catchable ETA.
+    /// - If NO `serviceType` has a live ETA, keep only `"1"` (which will be tucked into the hidden no-ETA section).
+    static func mergeServiceTypesAfterETA(_ candidates: [RadarCandidate], at now: Date) -> [RadarCandidate] {
+        var grouped: [String: [RadarCandidate]] = [:]
+        var order: [String] = []
+        for c in candidates {
+            let t2 = c.transfer?.secondRouteNo.uppercased() ?? ""
+            let key = "\(c.routeNo.uppercased())|\(c.boundKey)|\(t2)"
+            if grouped[key] == nil { order.append(key) }
+            grouped[key, default: []].append(c)
+        }
+
+        var results: [RadarCandidate] = []
+        for key in order {
+            guard let group = grouped[key] else { continue }
+            let liveMain = group.filter { $0.serviceType == "1" && !$0.arrivals.isEmpty }
+            let liveSpecial = group.filter { $0.serviceType != "1" && !$0.arrivals.isEmpty }
+
+            if let bestMain = liveMain.min(by: { $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now) }) {
+                let mainETA = bestMain.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+                if let fasterSpecial = liveSpecial.min(by: {
+                    ($0.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999) <
+                    ($1.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999)
+                }), let specETA = fasterSpecial.primaryCatchableArrival(at: now)?.minutesFrom(now),
+                   specETA < mainETA {
+                    results.append(fasterSpecial)
+                } else {
+                    results.append(bestMain)
+                }
+            } else if let bestSpecial = liveSpecial.min(by: { $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now) }) {
+                results.append(bestSpecial)
+            } else if let deadMain = group.first(where: { $0.serviceType == "1" }) {
+                // Keep only main service "1" for the collapsed hidden no-ETA section; never show dead special departures!
+                results.append(deadMain)
+            }
+        }
+        return results
+    }
+
+    /// 4-layer sanity pruning + sorting + top-8 curation to eliminate absurd $84 / 37-stop detours.
+    static func applySanityPruning(
+        _ candidates: [RadarCandidate],
+        isAirportTrip: Bool,
+        sortMode: RouteSortMode,
+        sortStrategy: SortStrategy,
+        at now: Date
+    ) -> [RadarCandidate] {
+        guard !candidates.isEmpty else { return [] }
+
+        // Layer 1: Non-commuter & non-airport A/NA filter
+        var pool = candidates.filter { c in
+            if BusRouteFilter.isNonCommuterRoute(c.routeNo) { return false }
+            if let t = c.transfer, BusRouteFilter.isNonCommuterRoute(t.secondRouteNo) { return false }
+            if !isAirportTrip {
+                if c.transfer != nil {
+                    if BusRouteFilter.isAirportRoute(c.routeNo) { return false }
+                    if let t = c.transfer, BusRouteFilter.isAirportRoute(t.secondRouteNo) { return false }
+                }
+            }
+            return true
+        }
+
+        // For non-airport trips, if normal urban direct routes exist, filter out overpriced A/NA direct routes (> 2x urban fare)
+        if !isAirportTrip {
+            let urbanDirectFares = pool
+                .filter { $0.transfer == nil && !BusRouteFilter.isAirportRoute($0.routeNo) }
+                .compactMap(\.fare)
+            if let minUrbanFare = urbanDirectFares.min() {
+                pool = pool.filter { c in
+                    if BusRouteFilter.isAirportRoute(c.routeNo), let f = c.fare, f > minUrbanFare * 2.0 {
+                        return false
+                    }
+                    return true
+                }
+            }
+        }
+
+        // Layer 2: Stop-count sanity cap (if <= 20-stop option exists, drop > 28; always drop > 32 if shorter exists)
+        let hasShortStopOption = pool.contains { $0.stopsBetween > 0 && $0.stopsBetween <= 20 }
+        if hasShortStopOption {
+            let trimmed = pool.filter { $0.stopsBetween <= 28 }
+            if !trimmed.isEmpty { pool = trimmed }
+        }
+        let hasUnder32 = pool.contains { $0.stopsBetween <= 32 }
+        if hasUnder32 {
+            let trimmed = pool.filter { $0.stopsBetween <= 32 }
+            if !trimmed.isEmpty { pool = trimmed }
+        }
+
+        // Layer 3: Fare outlier cap in `.fastest` mode (drop > max(minReasonable * 2.2, $38) when normal <= $25 exists)
+        if sortMode == .fastest {
+            let normalFares = pool.compactMap(\.fare).filter { $0 <= 25.0 }
+            if let minNormal = normalFares.min() {
+                let cap = max(minNormal * 2.2, 38.0)
+                let trimmed = pool.filter { c in
+                    guard let f = c.fare else { return true }
+                    return f <= cap
+                }
+                if !trimmed.isEmpty { pool = trimmed }
+            }
+        }
+
+        // Layer 3b: Transfer competitiveness — if a direct route exists, a 1-transfer route must save >= 5 min
+        let directTimes = pool.filter { $0.transfer == nil }.map { $0.estimatedTotalMinutes(at: now) }
+        if let fastestDirect = directTimes.min() {
+            pool = pool.filter { c in
+                guard c.transfer != nil else { return true }
+                return c.estimatedTotalMinutes(at: now) <= fastestDirect - 5.0
+            }
+        }
+
+        // Sort using active mode
+        let sorted = sortRadarCandidates(pool, sortMode: sortMode, sortStrategy: sortStrategy, at: now)
+        guard let best = sorted.first else { return [] }
+
+        // Layer 4: Relative time cap + Top 8 curated cap
+        let bestTime = best.estimatedTotalMinutes(at: now)
+        let maxAllowedTime = bestTime + max(bestTime * 0.65, 25.0)
+        let curated = sorted.filter { $0.estimatedTotalMinutes(at: now) <= maxAllowedTime }
+        return Array(curated.prefix(8))
     }
 
     /// Combines two leg fares for a 1-transfer route. Only sums when BOTH legs have valid positive fares.
@@ -464,7 +612,8 @@ final class RadarEngine {
         }
     }
 
-    /// Sorts pinned routes: transfer relay first; in `.cheapest` mode orders by fare ascending (tie-break <= $0.5 by time).
+    /// Sorts pinned routes: transfer relay first, then live-ETA before no-ETA;
+    /// in `.cheapest` mode orders by fare ascending (tie-break <= $0.5 by time).
     static func sortPinnedCandidates(
         _ candidates: [RadarCandidate],
         sortMode: RouteSortMode,
@@ -473,6 +622,11 @@ final class RadarEngine {
         candidates.sorted { lhs, rhs in
             if lhs.isTransferRelay != rhs.isTransferRelay {
                 return lhs.isTransferRelay && !rhs.isTransferRelay
+            }
+            let lHasETA = !lhs.arrivals.isEmpty
+            let rHasETA = !rhs.arrivals.isEmpty
+            if lHasETA != rHasETA {
+                return lHasETA && !rHasETA
             }
             if sortMode == .cheapest {
                 return compareByFareThenTime(lhs, rhs, at: now)

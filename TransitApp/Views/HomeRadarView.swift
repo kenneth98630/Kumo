@@ -20,6 +20,7 @@ struct HomeRadarView: View {
     @State private var quickPinFromNearby: NearbyRouteItem? = nil
     @State private var editingDestination: SavedDestination? = nil
     @State private var syncCodeCopied: Bool = false
+    @State private var showHiddenNoETA: Bool = false
 
     private enum PendingSheetAction {
         case addDestination
@@ -271,6 +272,50 @@ struct HomeRadarView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    if !snapshot.hiddenNoETACandidates.isEmpty {
+                        VStack(spacing: 10) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showHiddenNoETA.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: showHiddenNoETA ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(showHiddenNoETA
+                                         ? "收起暫無班次路線（\(snapshot.hiddenNoETACandidates.count)）"
+                                         : "已隱藏 \(snapshot.hiddenNoETACandidates.count) 條暫無班次路線（點擊查看）")
+                                        .font(.system(.caption2, design: .rounded, weight: .semibold))
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(tokens.textMuted)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .background(
+                                    RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous)
+                                        .fill(tokens.recessedSurface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: ThemeTokens.inputRadius, style: .continuous)
+                                        .strokeBorder(tokens.border, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            if showHiddenNoETA {
+                                ForEach(snapshot.hiddenNoETACandidates) { hidden in
+                                    RouteCardView(
+                                        candidate: hidden,
+                                        tokens: tokens,
+                                        now: snapshot.updatedAt,
+                                        isHero: false
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     footerStatusLine(snapshot: snapshot)

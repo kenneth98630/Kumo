@@ -234,6 +234,57 @@ enum RouteSortMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum BusRouteFilter {
+    private static let racecourseRoutes: Set<String> = [
+        "848", "868", "869", "872", "872X", "887", "888", "889", "891", "893"
+    ]
+    private static let specialLeisureRoutes: Set<String> = [
+        "R8", "R33", "R42"
+    ]
+
+    /// True for sightseeing open-top (`H` prefix), racecourse (`8xx`), and Disneyland (`R8`) routes
+    /// that should never pollute daily commuter recommendations.
+    static func isNonCommuterRoute(_ routeNo: String) -> Bool {
+        let up = routeNo.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if up.isEmpty { return false }
+        if racecourseRoutes.contains(up) || specialLeisureRoutes.contains(up) {
+            return true
+        }
+        // Sightseeing H-series (H1, H2, H2K, H3, H4, etc.): starts with "H" followed by a digit
+        if up.hasPrefix("H"), up.count >= 2 {
+            let second = up[up.index(after: up.startIndex)]
+            if second.isNumber { return true }
+        }
+        return false
+    }
+
+    /// True for Airport Express (`A` + digit) or Overnight Airport (`NA` + digit) routes (e.g. A33X, A21, NA33).
+    static func isAirportRoute(_ routeNo: String) -> Bool {
+        let up = routeNo.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if up.hasPrefix("NA"), up.count >= 3 {
+            let third = up[up.index(up.startIndex, offsetBy: 2)]
+            return third.isNumber
+        }
+        if up.hasPrefix("A"), up.count >= 2 {
+            let second = up[up.index(after: up.startIndex)]
+            return second.isNumber
+        }
+        return false
+    }
+
+    /// True when a coordinate lies inside the HKIA / Tung Chung / HZMB Port zone.
+    static func isInAirportZone(_ point: GeoPoint) -> Bool {
+        (22.27...22.33).contains(point.latitude) && (113.88...113.97).contains(point.longitude)
+    }
+
+    /// Google-Maps-aligned local ride-time estimator (zero extra API calls).
+    static func estimatedRideMinutes(from boarding: GeoPoint, to alighting: GeoPoint, stopCount: Int) -> Double {
+        let rideKm = (boarding.distanceMeters(to: alighting) * 1.25) / 1000.0
+        let stops = max(1, stopCount)
+        return max(3.0, rideKm * 1.6 + Double(stops) * 0.9)
+    }
+}
+
 enum BusFareFormatter {
     /// Formats a valid positive fare cleanly (`$6.8`, `$27`, or `~$18.5` for estimated transfer fares).
     /// Returns `nil` when fare is `nil` or `<= 0`.
@@ -327,7 +378,8 @@ struct BusStopRecord: Codable, Hashable {
     var point: GeoPoint { GeoPoint(latitude: lat, longitude: lng) }
 }
 
-struct BusRouteRecord: Codable, Hashable {
+struct BusRouteRecord: Codable, Hashable, Identifiable {
+    var id: String { routeKey }
     let routeKey: String
     let routeNo: String
     let operators: [BusOperator]
@@ -415,6 +467,12 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
     let walkSpeedMetersPerMinute: Double
     let fare: Double?
     let isEstimatedFare: Bool
+    let serviceType: String
+    let boundKey: String
+
+    var isSpecialService: Bool {
+        !serviceType.isEmpty && serviceType != "1"
+    }
 
     var formattedFare: String? {
         BusFareFormatter.format(fare, isEstimated: isEstimatedFare)
@@ -445,7 +503,9 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         isTransferRelay: Bool = false,
         walkSpeedMetersPerMinute: Double = AppConstants.walkingSpeedMetersPerMinute,
         fare: Double? = nil,
-        isEstimatedFare: Bool = false
+        isEstimatedFare: Bool = false,
+        serviceType: String = "1",
+        boundKey: String = ""
     ) {
         self.routeKey = routeKey
         self.routeNo = routeNo
@@ -466,6 +526,8 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         self.walkSpeedMetersPerMinute = walkSpeedMetersPerMinute
         self.fare = (fare != nil && fare! > 0) ? fare : nil
         self.isEstimatedFare = isEstimatedFare
+        self.serviceType = serviceType
+        self.boundKey = boundKey
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -473,7 +535,7 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         case boardingStopID, boardingStopName, alightingStopID, alightingStopName
         case walkToStopMeters, walkFromStopMeters, stopsBetween
         case estimatedRideMinutes, arrivals, transfer, isPinned, isTransferRelay
-        case walkSpeedMetersPerMinute, fare, isEstimatedFare
+        case walkSpeedMetersPerMinute, fare, isEstimatedFare, serviceType, boundKey
     }
 
     init(from decoder: Decoder) throws {
@@ -498,6 +560,8 @@ struct RadarCandidate: Codable, Identifiable, Equatable {
         let rawFare = try c.decodeIfPresent(Double.self, forKey: .fare)
         fare = (rawFare != nil && rawFare! > 0) ? rawFare : nil
         isEstimatedFare = try c.decodeIfPresent(Bool.self, forKey: .isEstimatedFare) ?? false
+        serviceType = try c.decodeIfPresent(String.self, forKey: .serviceType) ?? "1"
+        boundKey = try c.decodeIfPresent(String.self, forKey: .boundKey) ?? ""
     }
 
     var walkToStopMinutes: Int {
@@ -583,6 +647,7 @@ struct RadarSnapshot: Codable, Equatable {
     let statusMessage: String?
     let indexVersion: String?
     let distantPinnedCount: Int
+    let hiddenNoETACandidates: [RadarCandidate]
 
     init(
         updatedAt: Date,
@@ -593,7 +658,8 @@ struct RadarSnapshot: Codable, Equatable {
         candidates: [RadarCandidate],
         statusMessage: String?,
         indexVersion: String?,
-        distantPinnedCount: Int = 0
+        distantPinnedCount: Int = 0,
+        hiddenNoETACandidates: [RadarCandidate] = []
     ) {
         self.updatedAt = updatedAt
         self.userLocation = userLocation
@@ -604,11 +670,13 @@ struct RadarSnapshot: Codable, Equatable {
         self.statusMessage = statusMessage
         self.indexVersion = indexVersion
         self.distantPinnedCount = distantPinnedCount
+        self.hiddenNoETACandidates = hiddenNoETACandidates
     }
 
     private enum CodingKeys: String, CodingKey {
         case updatedAt, userLocation, usedCachedLocation, destination
-        case isAutoSelectedDestination, candidates, statusMessage, indexVersion, distantPinnedCount
+        case isAutoSelectedDestination, candidates, statusMessage, indexVersion
+        case distantPinnedCount, hiddenNoETACandidates
     }
 
     init(from decoder: Decoder) throws {
@@ -622,6 +690,7 @@ struct RadarSnapshot: Codable, Equatable {
         statusMessage = try c.decodeIfPresent(String.self, forKey: .statusMessage)
         indexVersion = try c.decodeIfPresent(String.self, forKey: .indexVersion)
         distantPinnedCount = try c.decodeIfPresent(Int.self, forKey: .distantPinnedCount) ?? 0
+        hiddenNoETACandidates = try c.decodeIfPresent([RadarCandidate].self, forKey: .hiddenNoETACandidates) ?? []
     }
 
     var distanceToDestinationKm: Double? {

@@ -17,7 +17,7 @@ struct SmallRadarWidgetView: View {
 
     @ViewBuilder
     private func contentView(wm: AdaptiveWidgetMetrics) -> some View {
-        if let top = entry.snapshot.candidates.first {
+        if let top = entry.snapshot.candidates.first(where: { !$0.arrivals.isEmpty }) {
             let disp = top.displayArrivals(at: entry.date)
             let primary = disp.primary
             let secondary = disp.secondary.first

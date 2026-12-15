@@ -9,8 +9,9 @@ struct NearbyBusView: View {
     @Environment(\.adaptiveMetrics) private var metrics
     @State private var expandedRowID: String? = nil
     @State private var expandedStopsCache: [String: [RouteStopOption]] = [:]
+    @State private var selectedHKRoute: BusRouteRecord? = nil
 
-    private let radiusOptions: [Double] = [200, 350, 500]
+    private let radiusOptions: [Double] = [150, 250, 400]
 
     var body: some View {
         VStack(spacing: 10) {
@@ -19,7 +20,7 @@ struct NearbyBusView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(tokens.textMuted)
-                    TextField("搜尋附近路線號或目的地（如 968、旺角）…", text: $nearbyVM.searchQuery)
+                    TextField("搜尋全港路線號、目的地或站名（如 968、60X）…", text: $nearbyVM.searchQuery)
                         .font(.system(.subheadline, design: .rounded))
                         .foregroundStyle(tokens.textPrimary)
                         .textInputAutocapitalization(.characters)
@@ -135,8 +136,10 @@ struct NearbyBusView: View {
             .padding(.top, 4)
             .readableContentColumn()
 
-            // Main List
-            if nearbyVM.isLoading && nearbyVM.rows.isEmpty {
+            // Main List: HK-Wide Search Mode vs Nearby Live Mode
+            if nearbyVM.isHKSearchActive {
+                hkWideSearchList
+            } else if nearbyVM.isLoading && nearbyVM.rows.isEmpty {
                 VStack(spacing: 12) {
                     Spacer()
                     ProgressView()
@@ -206,6 +209,106 @@ struct NearbyBusView: View {
         .task {
             await nearbyVM.loadIfNeeded(force: false)
         }
+        .sheet(item: $selectedHKRoute) { route in
+            RouteDetailSheet(
+                initialRoute: route,
+                userLocation: nearbyVM.lastUserLocation ?? AppGroupStore.shared.loadLastLocation(),
+                tokens: tokens,
+                onQuickPin: onQuickPin
+            )
+            .presentationDetents([.large])
+            .presentationCornerRadius(ThemeTokens.sheetRadius)
+        }
+    }
+
+    @ViewBuilder
+    private var hkWideSearchList: some View {
+        if nearbyVM.isSearchingHK && nearbyVM.hkSearchResults.isEmpty {
+            VStack(spacing: 12) {
+                Spacer()
+                ProgressView()
+                    .tint(tokens.isDark ? tokens.textPrimary : tokens.accentSkyDeep)
+                Text("正在檢索全港巴士路線…")
+                    .font(.system(.subheadline, design: .rounded, weight: .medium))
+                    .foregroundStyle(tokens.textSecondary)
+                Spacer()
+            }
+        } else if nearbyVM.hkSearchResults.isEmpty {
+            VStack(spacing: 12) {
+                Spacer()
+                Text("全港離線資料庫中找不到「\(nearbyVM.searchQuery)」相關路線")
+                    .font(.system(.subheadline, design: .rounded, weight: .medium))
+                    .foregroundStyle(tokens.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Spacer()
+            }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    Text("全港離線搜尋結果（共 \(nearbyVM.hkSearchResults.count) 條 · 點擊查看完整站表與實時班次）")
+                        .font(.system(.caption2, design: .rounded, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    ForEach(nearbyVM.hkSearchResults) { res in
+                        Button {
+                            selectedHKRoute = res.route
+                        } label: {
+                            HStack(spacing: 10) {
+                                OperatorBadge(
+                                    routeNo: res.route.routeNo,
+                                    operatorKind: res.route.operatorKind,
+                                    tokens: tokens,
+                                    compact: true,
+                                    fixedWidth: 54
+                                )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("往 \(res.route.destZh)")
+                                        .font(.system(.subheadline, design: .rounded, weight: .semibold))
+                                        .foregroundStyle(tokens.textPrimary)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+
+                                    Text(hkResultSubtitle(res))
+                                        .font(.system(.caption2, design: .rounded, weight: .medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(tokens.textMuted)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(tokens.textMuted)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous).fill(tokens.cardSurface))
+                            .overlay(RoundedRectangle(cornerRadius: ThemeTokens.cardRadius, style: .continuous).strokeBorder(tokens.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Color.clear.frame(height: 12)
+                }
+                .padding(.horizontal, metrics.horizontalPadding)
+                .padding(.top, 4)
+                .readableContentColumn()
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    private func hkResultSubtitle(_ res: HKWideRouteSearchResult) -> String {
+        if let near = res.nearestStop, let dist = res.nearestDistanceMeters, dist <= 1200 {
+            let walkMin = max(1, Int(ceil((dist * AppConstants.detourMultiplier) / 75.0)))
+            return "最近：\(near.nameZh) · 步行約 \(walkMin) 分"
+        }
+        if let matched = res.matchedStopName {
+            return "途經：\(matched) · 由 \(res.route.origZh) 開出"
+        }
+        return "由 \(res.route.origZh) 開出"
     }
 
     private func nearbyRouteCard(_ row: NearbyRouteRow, now: Date) -> some View {

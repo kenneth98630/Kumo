@@ -63,9 +63,10 @@ struct MediumRadarWidgetView: View {
                     .fixedSize()
                 }
 
-                if entry.snapshot.candidates.isEmpty {
+                let liveCandidates = entry.snapshot.candidates.filter { !$0.arrivals.isEmpty }
+                if liveCandidates.isEmpty {
                     Spacer(minLength: 4)
-                    Text(entry.snapshot.statusMessage ?? "附近暫無直達尾班車 · 點右上刷新")
+                    Text(entry.snapshot.statusMessage ?? "附近暫無實時班次 · 點右上刷新")
                         .font(.system(.caption, design: .rounded, weight: .medium))
                         .foregroundStyle(tokens.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -79,9 +80,9 @@ struct MediumRadarWidgetView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .lineLimit(1)
                 } else {
-                    // Strictly aligned 3-column Top 3 rows scaled to actual widget height
+                    // Strictly aligned 3-column Top 3 live-ETA rows scaled to actual widget height
                     VStack(spacing: wm.mediumRowSpacing) {
-                        ForEach(Array(entry.snapshot.candidates.prefix(3))) { candidate in
+                        ForEach(Array(liveCandidates.prefix(3))) { candidate in
                             rowView(for: candidate, wm: wm)
                         }
                     }

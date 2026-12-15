@@ -9,7 +9,7 @@ struct LockScreenRadarView: View {
     var body: some View {
         let prefix = entry.snapshot.destination?.lockScreenEmoji ?? "📍"
 
-        if let top = entry.snapshot.candidates.first {
+        if let top = entry.snapshot.candidates.first(where: { !$0.arrivals.isEmpty }) {
             let disp = top.displayArrivals(at: entry.date)
             let primary = disp.primary
             let secondary = disp.secondary.first

@@ -294,17 +294,156 @@ final class KumoCoreTests: XCTestCase {
         )
     }
 
+    // MARK: - 7. Post-ETA ServiceType Merge (v0.8.0)
+    func testServiceTypePostETAMergeNeverLetsDeadSpecialOverwriteMain() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let mainLine = makeCandidate(
+            routeNo: "968",
+            walkMeters: 200,
+            serviceType: "1",
+            boundKey: "O",
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(8 * 60), remark: "")]
+        )
+        let deadSpecial = makeCandidate(
+            routeNo: "968",
+            walkMeters: 150,
+            serviceType: "2",
+            boundKey: "O",
+            arrivals: [] // No live ETA -> must be dropped!
+        )
+
+        let merged1 = RadarEngine.mergeServiceTypesAfterETA([deadSpecial, mainLine], at: now)
+        XCTAssertEqual(merged1.count, 1)
+        XCTAssertEqual(merged1.first?.serviceType, "1")
+        XCTAssertFalse(merged1.first?.isSpecialService ?? true)
+
+        // When a special departure DOES have an earlier live ETA, prefer it
+        let liveEarlierSpecial = makeCandidate(
+            routeNo: "968",
+            walkMeters: 180,
+            serviceType: "2",
+            boundKey: "O",
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(4 * 60), remark: "")]
+        )
+        let merged2 = RadarEngine.mergeServiceTypesAfterETA([mainLine, liveEarlierSpecial], at: now)
+        XCTAssertEqual(merged2.count, 1)
+        XCTAssertEqual(merged2.first?.serviceType, "2")
+        XCTAssertTrue(merged2.first?.isSpecialService ?? false)
+
+        // When ALL serviceTypes have no ETA, keep ONLY main "1" (never dead special)
+        let deadMain = makeCandidate(routeNo: "968", walkMeters: 200, serviceType: "1", boundKey: "O", arrivals: [])
+        let merged3 = RadarEngine.mergeServiceTypesAfterETA([deadSpecial, deadMain], at: now)
+        XCTAssertEqual(merged3.count, 1)
+        XCTAssertEqual(merged3.first?.serviceType, "1")
+    }
+
+    // MARK: - 8. Non-Commuter Blacklist & Airport A+A $84 Transfer Guard (v0.8.0)
+    func testNonCommuterBlacklistAndAirportTransferGuard() {
+        XCTAssertTrue(BusRouteFilter.isNonCommuterRoute("H1"))
+        XCTAssertTrue(BusRouteFilter.isNonCommuterRoute("H2K"))
+        XCTAssertTrue(BusRouteFilter.isNonCommuterRoute("872"))
+        XCTAssertTrue(BusRouteFilter.isNonCommuterRoute("888"))
+        XCTAssertTrue(BusRouteFilter.isNonCommuterRoute("R8"))
+        XCTAssertFalse(BusRouteFilter.isNonCommuterRoute("968"))
+        XCTAssertFalse(BusRouteFilter.isNonCommuterRoute("60X"))
+
+        XCTAssertTrue(BusRouteFilter.isAirportRoute("A33X"))
+        XCTAssertTrue(BusRouteFilter.isAirportRoute("NA33"))
+        XCTAssertFalse(BusRouteFilter.isAirportRoute("E33"))
+
+        // Airport zone check
+        XCTAssertTrue(BusRouteFilter.isInAirportZone(GeoPoint(latitude: 22.3080, longitude: 113.9185)))
+        XCTAssertFalse(BusRouteFilter.isInAirportZone(GeoPoint(latitude: 22.3910, longitude: 113.9760))) // Tuen Mun
+
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let normalDirect = makeCandidate(
+            routeNo: "961",
+            walkMeters: 200,
+            rideMinutes: 35,
+            stopsBetween: 14,
+            fare: 21.8,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(6 * 60), remark: "")]
+        )
+        let airportAPlusA = makeCandidate(
+            routeNo: "A33X",
+            walkMeters: 200,
+            rideMinutes: 28,
+            stopsBetween: 10,
+            fare: 84.0,
+            transfer: TransferLegInfo(
+                secondRouteNo: "A21",
+                secondOperatorKind: .ctb,
+                transferStopName: "青嶼幹線轉車站",
+                transferWalkMeters: 20,
+                secondStopsBetween: 5
+            ),
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(5 * 60), remark: "")]
+        )
+        let sightseeingH = makeCandidate(
+            routeNo: "H2",
+            walkMeters: 100,
+            rideMinutes: 20,
+            stopsBetween: 8,
+            fare: 41.8,
+            arrivals: [BusArrival(busOperator: .ctb, etaDate: now.addingTimeInterval(5 * 60), remark: "")]
+        )
+
+        let pruned = RadarEngine.applySanityPruning(
+            [normalDirect, airportAPlusA, sightseeingH],
+            isAirportTrip: false,
+            sortMode: .fastest,
+            sortStrategy: .fastestHome,
+            at: now
+        )
+        XCTAssertEqual(pruned.map(\.routeNo), ["961"])
+    }
+
+    // MARK: - 9. 37-Stop Detour & Outlier Pruning (v0.8.0)
+    func testSanityPruningDrops37StopDetourWhenShortAlternativeExists() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let fastDirect = makeCandidate(
+            routeNo: "260X",
+            walkMeters: 200,
+            rideMinutes: 30,
+            stopsBetween: 12,
+            fare: 15.9,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(5 * 60), remark: "")]
+        )
+        let detour37Stops = makeCandidate(
+            routeNo: "52X",
+            walkMeters: 180,
+            rideMinutes: 75,
+            stopsBetween: 37,
+            fare: 14.2,
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(4 * 60), remark: "")]
+        )
+
+        let pruned = RadarEngine.applySanityPruning(
+            [fastDirect, detour37Stops],
+            isAirportTrip: false,
+            sortMode: .fastest,
+            sortStrategy: .fastestHome,
+            at: now
+        )
+        XCTAssertEqual(pruned.map(\.routeNo), ["260X"])
+    }
+
     // MARK: - Helper
     private func makeCandidate(
         routeNo: String = "968",
         walkMeters: Double,
         isPinned: Bool = false,
         rideMinutes: Double = 30,
+        stopsBetween: Int = 6,
         fare: Double? = nil,
+        transfer: TransferLegInfo? = nil,
+        serviceType: String = "1",
+        boundKey: String = "O",
         arrivals: [BusArrival]
     ) -> RadarCandidate {
         RadarCandidate(
-            routeKey: "\(routeNo)-1-O",
+            routeKey: "\(routeNo)-\(serviceType)-\(boundKey)",
             routeNo: routeNo,
             operatorKind: .kmb,
             destinationName: "元朗（西）",
@@ -314,13 +453,16 @@ final class KumoCoreTests: XCTestCase {
             alightingStopName: "形點 I",
             walkToStopMeters: walkMeters,
             walkFromStopMeters: 150,
-            stopsBetween: 6,
+            stopsBetween: stopsBetween,
             estimatedRideMinutes: rideMinutes,
             arrivals: arrivals,
+            transfer: transfer,
             isPinned: isPinned,
             walkSpeedMetersPerMinute: 75.0,
             fare: fare,
-            isEstimatedFare: false
+            isEstimatedFare: transfer != nil && fare != nil,
+            serviceType: serviceType,
+            boundKey: boundKey
         )
     }
 }
