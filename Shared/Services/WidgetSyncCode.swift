@@ -201,13 +201,9 @@ enum WidgetSyncCode {
                 return hydrated
             }
             // Safe fallback when SQLite isn't present yet (e.g. unit test sandbox or missing DB)
-            let fallbackRouteNo = p.k.split(separator: "+").first.map(String.init)
-                ?? p.k.split(separator: "-").first.map(String.init)
-                ?? p.k
+            let fallbackRouteNo = p.k.split(whereSeparator: { $0 == "+" || $0 == "-" }).first.map(String.init) ?? p.k
             let fallbackLeg2: PinnedTransferLeg? = p.x.map { x in
-                let r2No = x.k.split(separator: "+").first.map(String.init)
-                    ?? x.k.split(separator: "-").first.map(String.init)
-                    ?? x.k
+                let r2No = x.k.split(whereSeparator: { $0 == "+" || $0 == "-" }).first.map(String.init) ?? x.k
                 return PinnedTransferLeg(
                     routeKey: x.k,
                     routeNo: r2No,
