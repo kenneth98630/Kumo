@@ -180,7 +180,7 @@ struct HomeRadarView: View {
                                     HStack(spacing: 4) {
                                         Image(systemName: syncCodeCopied ? "checkmark" : "square.on.square")
                                             .font(.system(size: 10, weight: .bold))
-                                        Text(syncCodeCopied ? "已複製配置碼" : "小組件配置碼")
+                                        Text(syncCodeCopied ? "已複製短碼（直接貼上免刪舊碼）" : "小組件配置碼")
                                             .font(.system(.caption, design: .rounded, weight: .semibold))
                                     }
                                     .lineLimit(1)

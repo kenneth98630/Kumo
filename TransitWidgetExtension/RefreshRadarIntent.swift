@@ -4,9 +4,18 @@ import WidgetKit
 
 struct KumoWidgetConfigurationIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource = "Kumo 小組件設定"
-    static var description = IntentDescription("免費自簽時可於此貼入主 App 複製的 KUMO1 配置碼，一次貼上即同步所有小組件。")
+    static var description = IntentDescription("免費自簽時直接貼上主 App 複製的 KUMO2 短配置碼（免刪舊碼，自動取最新配置）。")
 
-    @Parameter(title: "配置碼（免費自簽用）")
+    @Parameter(
+        title: "配置碼（直接貼上即可）",
+        inputOptions: String.IntentInputOptions(
+            capitalizationType: .none,
+            multiline: false,
+            autocorrect: false,
+            smartQuotes: false,
+            smartDashes: false
+        )
+    )
     var syncCode: String?
 }
 

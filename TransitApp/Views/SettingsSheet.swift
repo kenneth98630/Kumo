@@ -46,7 +46,7 @@ struct SettingsSheet: View {
                         if !AppGroupStore.shared.isAppGroupAvailable {
                             settingsCard(title: "桌面小組件同步（免費自簽專用）") {
                                 VStack(alignment: .leading, spacing: 10) {
-                                    Text("長按桌面小組件 → 編輯小工具 → 貼上配置碼。\n只需貼一次，2×2、4×2 與鎖屏小組件及目的地輪換皆自動互通。")
+                                    Text("長按桌面小組件 → 編輯小工具 → 直接貼上即可（免刪舊碼）。\n只需貼一次，2×2、4×2 與鎖屏小組件及目的地輪換皆自動互通。")
                                         .font(.system(.caption, design: .rounded, weight: .medium))
                                         .foregroundStyle(tokens.textSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -56,15 +56,16 @@ struct SettingsSheet: View {
                                             UIPasteboard.general.string = code
                                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                             syncCodeCopied = true
-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
                                                 syncCodeCopied = false
                                             }
                                         }
                                     } label: {
                                         Label(
-                                            syncCodeCopied ? "已複製 KUMO1 配置碼！" : "一鍵複製小組件配置碼",
+                                            syncCodeCopied ? "已複製短配置碼！打開編輯小工具直接貼上即可（免刪舊碼）" : "一鍵複製小組件短配置碼",
                                             systemImage: syncCodeCopied ? "checkmark" : "doc.on.doc"
                                         )
+                                        .multilineTextAlignment(.center)
                                         .frame(maxWidth: .infinity)
                                     }
                                     .buttonStyle(RadarPrimaryButtonStyle(tokens: tokens))

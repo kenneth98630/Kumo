@@ -71,10 +71,12 @@ final class KumoCoreTests: XCTestCase {
         let encoded = WidgetSyncCode.encode(
             destinations: [home, school],
             pinnedRoutes: [pinned],
-            preferences: prefs
+            preferences: prefs,
+            timestamp: 1_700_000_100
         )
         XCTAssertNotNil(encoded)
-        XCTAssertTrue(encoded!.hasPrefix("KUMO1:"))
+        XCTAssertTrue(encoded!.hasPrefix("KUMO2:"))
+        XCTAssertTrue(encoded!.hasSuffix("#"))
 
         // Whitespace and newlines around pasted code must be tolerated
         let decoded = WidgetSyncCode.decode("  \(encoded!) \n ")
@@ -92,6 +94,60 @@ final class KumoCoreTests: XCTestCase {
 
         // Invalid prefix returns nil
         XCTAssertNil(WidgetSyncCode.decode("INVALID:abc123"))
+    }
+
+    func testKumo2TearProofPasteModesAndLegacyOverride() throws {
+        let homeOld = SavedDestination(
+            name: "舊家",
+            icon: "house.fill",
+            coordinate: GeoPoint(latitude: 22.311111, longitude: 114.111111),
+            isHome: true
+        )
+        let homeNew = SavedDestination(
+            name: "新家",
+            icon: "house.fill",
+            coordinate: GeoPoint(latitude: 22.444512, longitude: 114.022234),
+            isHome: true
+        )
+        var oldPrefs = UserPreferences()
+        oldPrefs.theme = .light
+        oldPrefs.sortMode = .fastest
+
+        var newPrefs = UserPreferences()
+        newPrefs.theme = .dark
+        newPrefs.sortMode = .cheapest
+
+        let oldCode = try XCTUnwrap(WidgetSyncCode.encode(destinations: [homeOld], pinnedRoutes: [], preferences: oldPrefs, timestamp: 1_700_000_010))
+        let newCode = try XCTUnwrap(WidgetSyncCode.encode(destinations: [homeNew], pinnedRoutes: [], preferences: newPrefs, timestamp: 1_700_000_999))
+
+        // 1. Pasted at tail of old code: KUMO2:old#KUMO2:new#
+        let tailRes = try XCTUnwrap(WidgetSyncCode.extractLatest(from: oldCode + newCode))
+        XCTAssertEqual(tailRes.payload.d.first?.name, "新家")
+        XCTAssertEqual(tailRes.canonicalCode, newCode)
+
+        // 2. Pasted at head of old code: KUMO2:new#KUMO2:old#
+        let headRes = try XCTUnwrap(WidgetSyncCode.extractLatest(from: newCode + oldCode))
+        XCTAssertEqual(headRes.payload.d.first?.name, "新家")
+        XCTAssertEqual(headRes.canonicalCode, newCode)
+
+        // 3. Pasted right into the middle of old code (tearing old code): KUMO2:olKUMO2:new#d#
+        let midIdx = oldCode.index(oldCode.startIndex, offsetBy: min(12, oldCode.count - 1))
+        let tornInput = String(oldCode[..<midIdx]) + newCode + String(oldCode[midIdx...])
+        let tornRes = try XCTUnwrap(WidgetSyncCode.extractLatest(from: tornInput))
+        XCTAssertEqual(tornRes.payload.d.first?.name, "新家")
+        XCTAssertEqual(tornRes.payload.m, .cheapest)
+        XCTAssertEqual(tornRes.canonicalCode, newCode)
+
+        // 4. Pasted beside or inside a legacy KUMO1: code -> KUMO2:new# wins!
+        let legacyV1 = "KUMO1:legacyOldGarbagePayload"
+        let besideV1 = try XCTUnwrap(WidgetSyncCode.extractLatest(from: legacyV1 + newCode))
+        XCTAssertEqual(besideV1.payload.d.first?.name, "新家")
+        let insideV1 = try XCTUnwrap(WidgetSyncCode.extractLatest(from: "KUMO1:leg" + newCode + "acy"))
+        XCTAssertEqual(insideV1.payload.d.first?.name, "新家")
+
+        // 5. Coordinate 5-decimal rounding & zlib fidelity
+        XCTAssertEqual(tailRes.payload.d.first?.coordinate.latitude ?? 0, 22.44451, accuracy: 0.00001)
+        XCTAssertEqual(tailRes.payload.d.first?.coordinate.longitude ?? 0, 114.02223, accuracy: 0.00001)
     }
 
     func testWidgetSyncCodeV050BackwardCompatibility() throws {

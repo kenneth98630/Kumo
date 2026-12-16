@@ -119,18 +119,21 @@ final class AppGroupStore {
         // When native App Group is healthy (C:OK), never let a stale Widget syncCode overwrite live shared data.
         guard !isAppGroupAvailable else { return .unchanged }
         guard let rawCode else { return .empty }
-        let cleaned = rawCode.components(separatedBy: .whitespacesAndNewlines).joined()
-        guard !cleaned.isEmpty else { return .empty }
+        let trimmed = rawCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
 
-        let hash = WidgetSyncCode.sha256Hex(cleaned)
+        // Tear-proof newest-wins extraction: hash ONLY the winning canonical KUMO2 token
+        // so leftover torn text never breaks activeDestinationID persistence!
+        guard let extracted = WidgetSyncCode.extractLatest(from: rawCode) else {
+            return .invalid
+        }
+
+        let hash = WidgetSyncCode.sha256Hex(extracted.canonicalCode)
         if defaults.string(forKey: Keys.lastSyncCodeHash) == hash {
             return .unchanged
         }
 
-        guard let payload = WidgetSyncCode.decode(cleaned) else {
-            return .invalid
-        }
-
+        let payload = extracted.payload
         saveDestinations(payload.d, source: "SyncCode")
         savePinnedRoutes(payload.p, source: "SyncCode")
 

@@ -870,6 +870,82 @@ final class BusIndexStore {
         return result
     }
 
+    /// Hydrates a compact `KUMO2` pinned route reference from local `bus_index.sqlite` so stop names,
+    /// coordinates, bounds, and operator IDs don't bloat the Widget sync code.
+    func hydratePinnedRoute(
+        id: UUID,
+        destinationID: UUID?,
+        routeKey: String,
+        boardingStopID: String,
+        alightingStopID: String?,
+        alwaysPin: Bool,
+        leg2RouteKey: String?,
+        leg2BoardingStopID: String?,
+        leg2AlightingStopID: String?
+    ) -> PinnedRoute? {
+        guard let r1 = routeRecord(forKey: routeKey) else { return nil }
+        let s1 = stopsForRoute(r1)
+        guard let b1 = s1.first(where: { $0.stop.id == boardingStopID || $0.kmbStopID == boardingStopID || $0.ctbStopID == boardingStopID }) ?? s1.first else {
+            return nil
+        }
+        let a1 = alightingStopID.flatMap { aid in
+            s1.first(where: { $0.stop.id == aid || $0.kmbStopID == aid || $0.ctbStopID == aid })
+        }
+
+        var tLeg: PinnedTransferLeg? = nil
+        if let rk2 = leg2RouteKey, let bs2 = leg2BoardingStopID, let r2 = routeRecord(forKey: rk2) {
+            let s2 = stopsForRoute(r2)
+            if let b2 = s2.first(where: { $0.stop.id == bs2 || $0.kmbStopID == bs2 || $0.ctbStopID == bs2 }) ?? s2.first {
+                let a2 = leg2AlightingStopID.flatMap { aid in
+                    s2.first(where: { $0.stop.id == aid || $0.kmbStopID == aid || $0.ctbStopID == aid })
+                }
+                tLeg = PinnedTransferLeg(
+                    routeKey: r2.routeKey,
+                    routeNo: r2.routeNo,
+                    operators: r2.operators,
+                    boundKMB: r2.boundKMB,
+                    boundCTB: r2.boundCTB,
+                    serviceType: r2.serviceType,
+                    boardingStopID: b2.stop.id,
+                    kmbBoardingStopID: b2.kmbStopID,
+                    ctbBoardingStopID: b2.ctbStopID,
+                    boardingStopName: b2.stop.nameZh,
+                    boardingLat: b2.stop.lat,
+                    boardingLng: b2.stop.lng,
+                    alightingStopID: a2?.stop.id,
+                    alightingStopName: a2?.stop.nameZh ?? r2.destZh,
+                    alightingLat: a2?.stop.lat,
+                    alightingLng: a2?.stop.lng
+                )
+            }
+        }
+
+        return PinnedRoute(
+            id: id,
+            destinationID: destinationID,
+            routeKey: r1.routeKey,
+            routeNo: r1.routeNo,
+            operators: r1.operators,
+            boundKMB: r1.boundKMB,
+            boundCTB: r1.boundCTB,
+            serviceType: r1.serviceType,
+            boardingStopID: b1.stop.id,
+            kmbBoardingStopID: b1.kmbStopID,
+            ctbBoardingStopID: b1.ctbStopID,
+            boardingStopName: b1.stop.nameZh,
+            boardingLat: b1.stop.lat,
+            boardingLng: b1.stop.lng,
+            boardingStopSeq: b1.seq,
+            alightingStopID: a1?.stop.id,
+            alightingStopName: a1?.stop.nameZh ?? r1.destZh,
+            alightingStopSeq: a1?.seq,
+            alightingLat: a1?.stop.lat,
+            alightingLng: a1?.stop.lng,
+            transferLeg: tLeg,
+            alwaysPin: alwaysPin
+        )
+    }
+
     /// Recommends transferable KMB/CTB routes passing within `radiusMeters` (default 250m) of a transfer point.
     /// Routes whose downstream stops reach within 800m of `destinationPoint` are prioritized to the top.
     func findRoutesNearStop(
