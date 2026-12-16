@@ -9,7 +9,7 @@ struct LockScreenRadarView: View {
     var body: some View {
         let prefix = entry.snapshot.destination?.lockScreenEmoji ?? "📍"
 
-        if let top = entry.snapshot.candidates.first(where: { !$0.arrivals.isEmpty }) {
+        if let top = entry.snapshot.candidates.first(where: { !$0.arrivals.isEmpty && !($0.transfer?.secondLegNoETA ?? false) }) {
             let disp = top.displayArrivals(at: entry.date)
             let primary = disp.primary
             let secondary = disp.secondary.first
@@ -75,13 +75,13 @@ struct LockScreenRadarView: View {
         }
 
         if let missed = missedFirst {
-            let mMin = missed.minutesFrom(entry.date)
+            let missedStr = BusArrival.missedText(minutes: missed.minutesFrom(entry.date), compact: true)
             if allMissed {
-                return "前\(mMin)分趕不上 · \(distPart)"
+                return "\(missedStr) · \(distPart)"
             }
             if let primary {
                 let pText = primary.minutesFrom(entry.date) == 0 ? "即將" : "\(primary.minutesFrom(entry.date))分"
-                return "\(pText) 前\(mMin)分趕不上 · \(distPart)"
+                return "\(pText) \(missedStr) · \(distPart)"
             }
         }
 

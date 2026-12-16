@@ -87,19 +87,20 @@ final class BusETAClient {
         mergeAndDeduplicate(arrivals)
     }
 
-    func fetchArrivals(for leg: PinnedTransferLeg) async -> [BusArrival] {
+    func fetchArrivals(for leg: PinnedTransferLeg, serviceTypes: [String] = []) async -> [BusArrival] {
+        let kmbTypes = serviceTypes.isEmpty ? [leg.serviceType] : Array(Set(serviceTypes))
         var results: [BusArrival] = []
 
         async let kmbTask: [BusArrival] = {
-            if let stopID = leg.kmbBoardingStopID ?? (leg.operators.contains(.kmb) ? leg.boardingStopID : nil) {
-                return await self.fetchKMB(
-                    stopID: stopID,
-                    routeNo: leg.routeNo,
-                    serviceType: leg.serviceType,
-                    expectedBound: leg.boundKMB
-                )
+            guard let stopID = leg.kmbBoardingStopID ?? (leg.operators.contains(.kmb) ? leg.boardingStopID : nil) else {
+                return []
             }
-            return []
+            return await self.fetchKMBMultiServiceTypes(
+                stopID: stopID,
+                routeNo: leg.routeNo,
+                serviceTypes: kmbTypes,
+                expectedBound: leg.boundKMB
+            )
         }()
 
         async let ctbTask: [BusArrival] = {
@@ -121,19 +122,20 @@ final class BusETAClient {
         return mergeAndDeduplicate(results)
     }
 
-    func fetchArrivals(for pinned: PinnedRoute) async -> [BusArrival] {
+    func fetchArrivals(for pinned: PinnedRoute, serviceTypes: [String] = []) async -> [BusArrival] {
+        let kmbTypes = serviceTypes.isEmpty ? [pinned.serviceType] : Array(Set(serviceTypes))
         var results: [BusArrival] = []
 
         async let kmbTask: [BusArrival] = {
-            if let stopID = pinned.kmbBoardingStopID ?? (pinned.operators.contains(.kmb) ? pinned.boardingStopID : nil) {
-                return await self.fetchKMB(
-                    stopID: stopID,
-                    routeNo: pinned.routeNo,
-                    serviceType: pinned.serviceType,
-                    expectedBound: pinned.boundKMB
-                )
+            guard let stopID = pinned.kmbBoardingStopID ?? (pinned.operators.contains(.kmb) ? pinned.boardingStopID : nil) else {
+                return []
             }
-            return []
+            return await self.fetchKMBMultiServiceTypes(
+                stopID: stopID,
+                routeNo: pinned.routeNo,
+                serviceTypes: kmbTypes,
+                expectedBound: pinned.boundKMB
+            )
         }()
 
         async let ctbTask: [BusArrival] = {
@@ -155,19 +157,18 @@ final class BusETAClient {
         return mergeAndDeduplicate(results)
     }
 
-    func fetchArrivals(for match: DirectRouteMatch) async -> [BusArrival] {
+    func fetchArrivals(for match: DirectRouteMatch, serviceTypes: [String] = []) async -> [BusArrival] {
+        let kmbTypes = serviceTypes.isEmpty ? [match.route.serviceType] : Array(Set(serviceTypes))
         var results: [BusArrival] = []
 
         async let kmbTask: [BusArrival] = {
-            if let stopID = match.kmbBoardingStopID {
-                return await self.fetchKMB(
-                    stopID: stopID,
-                    routeNo: match.route.routeNo,
-                    serviceType: match.route.serviceType,
-                    expectedBound: match.route.boundKMB
-                )
-            }
-            return []
+            guard let stopID = match.kmbBoardingStopID else { return [] }
+            return await self.fetchKMBMultiServiceTypes(
+                stopID: stopID,
+                routeNo: match.route.routeNo,
+                serviceTypes: kmbTypes,
+                expectedBound: match.route.boundKMB
+            )
         }()
 
         async let ctbTask: [BusArrival] = {
@@ -187,6 +188,73 @@ final class BusETAClient {
         results.append(contentsOf: ctbArrivals)
 
         return mergeAndDeduplicate(results)
+    }
+
+    /// Fetches live ETA for the 2nd leg of an auto-recommended 1-transfer route (KMB, CTB, or joint).
+    func fetchArrivalsForTransferSecondLeg(
+        route: BusRouteRecord,
+        kmbStopID: String?,
+        ctbStopID: String?,
+        serviceTypes: [String] = []
+    ) async -> [BusArrival] {
+        let kmbTypes = serviceTypes.isEmpty ? [route.serviceType] : Array(Set(serviceTypes))
+        var results: [BusArrival] = []
+
+        async let kmbTask: [BusArrival] = {
+            guard let sid = kmbStopID else { return [] }
+            return await self.fetchKMBMultiServiceTypes(
+                stopID: sid,
+                routeNo: route.routeNo,
+                serviceTypes: kmbTypes,
+                expectedBound: route.boundKMB
+            )
+        }()
+
+        async let ctbTask: [BusArrival] = {
+            guard let sid = ctbStopID else { return [] }
+            return await self.fetchCTB(
+                stopID: sid,
+                routeNo: route.routeNo,
+                expectedBound: route.boundCTB
+            )
+        }()
+
+        results.append(contentsOf: await kmbTask)
+        results.append(contentsOf: await ctbTask)
+        return mergeAndDeduplicate(results)
+    }
+
+    private func fetchKMBMultiServiceTypes(
+        stopID: String,
+        routeNo: String,
+        serviceTypes: [String],
+        expectedBound: String?
+    ) async -> [BusArrival] {
+        if serviceTypes.count <= 1 {
+            return await fetchKMB(
+                stopID: stopID,
+                routeNo: routeNo,
+                serviceType: serviceTypes.first ?? "1",
+                expectedBound: expectedBound
+            )
+        }
+        return await withTaskGroup(of: [BusArrival].self) { group in
+            for st in serviceTypes.prefix(4) {
+                group.addTask {
+                    await self.fetchKMB(
+                        stopID: stopID,
+                        routeNo: routeNo,
+                        serviceType: st,
+                        expectedBound: expectedBound
+                    )
+                }
+            }
+            var combined: [BusArrival] = []
+            for await list in group {
+                combined.append(contentsOf: list)
+            }
+            return combined
+        }
     }
 
     private func fetchKMB(

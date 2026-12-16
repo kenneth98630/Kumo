@@ -173,14 +173,14 @@ final class RadarEngine {
                     radiusMeters: searchRadius,
                     blockedRoutes: blockedSet
                 )
-                // Always evaluate efficient 1-transfer candidates alongside direct routes
-                // so fast 1-transfer options (saving >= 5 min) can compete fairly.
+                // Always evaluate up to 18 diverse 1-transfer candidates alongside direct routes
+                // so cross-operator trunk transfers (e.g. 961 -> 788) enter live Leg 1 + Leg 2 ETA verification.
                 transferMatches = try indexStore.findOneTransferRoutes(
                     from: userPoint,
                     to: destination.coordinate,
                     radiusMeters: searchRadius,
                     blockedRoutes: blockedSet,
-                    maxResults: 6
+                    maxResults: 18
                 )
             } catch {
                 if activePinned.isEmpty {
@@ -316,7 +316,35 @@ final class RadarEngine {
 
             for tMatch in dedupedTransferMatches {
                 group.addTask {
-                    let arrivals = await self.etaClient.fetchArrivals(for: tMatch.firstLeg)
+                    let leg1Bound = tMatch.firstLeg.route.boundKMB ?? tMatch.firstLeg.route.boundCTB
+                    let leg1Types = self.indexStore.serviceTypesServingSegment(
+                        routeNo: tMatch.firstLeg.route.routeNo,
+                        bound: leg1Bound,
+                        boardingStopID: tMatch.firstLeg.boardingStop.id,
+                        alightingStopID: tMatch.transferAlightStop.id
+                    )
+                    let arrivals = await self.etaClient.fetchArrivals(for: tMatch.firstLeg, serviceTypes: leg1Types)
+
+                    // Strictly verify Leg 2 live ETA at the transfer stop whenever Leg 1 has live departures!
+                    let leg2Arrivals: [BusArrival]
+                    if !arrivals.isEmpty {
+                        let leg2Bound = tMatch.secondRoute.boundKMB ?? tMatch.secondRoute.boundCTB
+                        let leg2Types = self.indexStore.serviceTypesServingSegment(
+                            routeNo: tMatch.secondRoute.routeNo,
+                            bound: leg2Bound,
+                            boardingStopID: tMatch.transferBoardStop.id,
+                            alightingStopID: tMatch.finalAlightStop.id
+                        )
+                        leg2Arrivals = await self.etaClient.fetchArrivalsForTransferSecondLeg(
+                            route: tMatch.secondRoute,
+                            kmbStopID: tMatch.secondKMBBoardStopID,
+                            ctbStopID: tMatch.secondCTBBoardStopID,
+                            serviceTypes: leg2Types
+                        )
+                    } else {
+                        leg2Arrivals = []
+                    }
+
                     let walkTo = userPoint.distanceMeters(to: tMatch.firstLeg.boardingStop.point)
                     let walkFrom = destination.coordinate.distanceMeters(to: tMatch.finalAlightStop.point)
                     let ride1 = BusRouteFilter.estimatedRideMinutes(
@@ -339,7 +367,9 @@ final class RadarEngine {
                         secondOperatorKind: tMatch.secondRoute.operatorKind,
                         transferStopName: tMatch.transferAlightStop.nameZh,
                         transferWalkMeters: tMatch.transferWalkMeters,
-                        secondStopsBetween: tMatch.secondStopsBetween
+                        secondStopsBetween: tMatch.secondStopsBetween,
+                        secondArrivals: leg2Arrivals,
+                        secondLegNoETA: !arrivals.isEmpty && leg2Arrivals.isEmpty
                     )
 
                     let combinedTransferFare = Self.combineTransferFares(
@@ -383,12 +413,14 @@ final class RadarEngine {
         let pinnedCandidates = await pinnedTask
         let rawRadarCandidates = await radarTask
 
-        // 1. Post-ETA smart merge across serviceTypes (never let dead special departure overwrite main "1"!)
+        // 1. Post-ETA smart merge across serviceTypes (merges all live branches serving the same segment into 1 card!)
         let mergedRadar = Self.mergeServiceTypesAfterETA(rawRadarCandidates, at: now)
 
-        // 2. Separate live-ETA routes vs no-ETA routes (hide no-ETA non-pinned routes into collapsible footer!)
-        let activeRadar = mergedRadar.filter { !$0.arrivals.isEmpty }
-        let hiddenNoETARadar = mergedRadar.filter { $0.arrivals.isEmpty }
+        // 2. Hard filter: a candidate is live ONLY if Leg 1 has live ETA AND (if transfer) Leg 2 ALSO has live ETA!
+        //    Peak-only transfers like 60X -> 118P at midday (Leg 2 empty) are demoted into hiddenNoETACandidates.
+        let split = Self.partitionLiveAndNoETACandidates(mergedRadar)
+        let activeRadar = split.live
+        let hiddenNoETARadar = split.hidden
 
         // 3. Apply 4-layer sanity pruning (airport/non-commuter, stop caps, fare outlier cap, relative time & top 8)
         let prunedActiveRadar = Self.applySanityPruning(
@@ -435,10 +467,27 @@ final class RadarEngine {
         return distToLeg2 <= 250.0 && (distToLeg1 > 500.0 || distToLeg2 * 2.5 < distToLeg1)
     }
 
+    /// Partitions non-pinned candidates into live vs hidden:
+    /// For 1-transfer routes, BOTH Leg 1 and Leg 2 must have live ETAs (otherwise demoted to hidden with `secondLegNoETA = true`).
+    static func partitionLiveAndNoETACandidates(_ candidates: [RadarCandidate]) -> (live: [RadarCandidate], hidden: [RadarCandidate]) {
+        var live: [RadarCandidate] = []
+        var hidden: [RadarCandidate] = []
+        for c in candidates {
+            let leg1Live = !c.arrivals.isEmpty
+            let leg2Dead = c.transfer?.secondLegNoETA ?? false
+            if leg1Live && !leg2Dead {
+                live.append(c)
+            } else {
+                hidden.append(c)
+            }
+        }
+        return (live, hidden)
+    }
+
     /// Post-ETA merge across multiple `serviceType`s of the same `(routeNo, boundKey, transferSecondRouteNo)`:
     /// - Any special service (`serviceType != "1"`) with NO live ETA is dropped immediately.
-    /// - If main service (`"1"`) has a live ETA, keep `"1"` UNLESS a special service has a strictly earlier catchable ETA.
-    /// - If NO `serviceType` has a live ETA, keep only `"1"` (which will be tucked into the hidden no-ETA section).
+    /// - When multiple live branches serve the exact same segment, merges their ETA timelines into ONE single card!
+    /// - If NO `serviceType` has a live ETA, keeps only `"1"` (which will be tucked into the hidden no-ETA section).
     static func mergeServiceTypesAfterETA(_ candidates: [RadarCandidate], at now: Date) -> [RadarCandidate] {
         var grouped: [String: [RadarCandidate]] = [:]
         var order: [String] = []
@@ -454,22 +503,52 @@ final class RadarEngine {
             guard let group = grouped[key] else { continue }
             let liveMain = group.filter { $0.serviceType == "1" && !$0.arrivals.isEmpty }
             let liveSpecial = group.filter { $0.serviceType != "1" && !$0.arrivals.isEmpty }
+            let allLive = liveMain + liveSpecial
 
-            if let bestMain = liveMain.min(by: { $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now) }) {
-                let mainETA = bestMain.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
-                if let fasterSpecial = liveSpecial.min(by: {
-                    ($0.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999) <
-                    ($1.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999)
-                }), let specETA = fasterSpecial.primaryCatchableArrival(at: now)?.minutesFrom(now),
-                   specETA < mainETA {
-                    results.append(fasterSpecial)
+            if !allLive.isEmpty {
+                let mergedETAs = BusETAClient.shared.mergeArrivals(allLive.flatMap(\.arrivals))
+                let base: RadarCandidate
+                if let bestMain = liveMain.min(by: { $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now) }) {
+                    let mainETA = bestMain.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999
+                    if let fasterSpecial = liveSpecial.min(by: {
+                        ($0.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999) <
+                        ($1.primaryCatchableArrival(at: now)?.minutesFrom(now) ?? 999)
+                    }), let specETA = fasterSpecial.primaryCatchableArrival(at: now)?.minutesFrom(now),
+                       specETA < mainETA {
+                        base = fasterSpecial
+                    } else {
+                        base = bestMain
+                    }
                 } else {
-                    results.append(bestMain)
+                    base = liveSpecial.min(by: { $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now) })!
                 }
-            } else if let bestSpecial = liveSpecial.min(by: { $0.estimatedTotalMinutes(at: now) < $1.estimatedTotalMinutes(at: now) }) {
-                results.append(bestSpecial)
+
+                results.append(
+                    RadarCandidate(
+                        routeKey: base.routeKey,
+                        routeNo: base.routeNo,
+                        operatorKind: base.operatorKind,
+                        destinationName: base.destinationName,
+                        boardingStopID: base.boardingStopID,
+                        boardingStopName: base.boardingStopName,
+                        alightingStopID: base.alightingStopID,
+                        alightingStopName: base.alightingStopName,
+                        walkToStopMeters: base.walkToStopMeters,
+                        walkFromStopMeters: base.walkFromStopMeters,
+                        stopsBetween: base.stopsBetween,
+                        estimatedRideMinutes: base.estimatedRideMinutes,
+                        arrivals: mergedETAs,
+                        transfer: base.transfer,
+                        isPinned: base.isPinned,
+                        isTransferRelay: base.isTransferRelay,
+                        walkSpeedMetersPerMinute: base.walkSpeedMetersPerMinute,
+                        fare: base.fare,
+                        isEstimatedFare: base.isEstimatedFare,
+                        serviceType: base.serviceType,
+                        boundKey: base.boundKey
+                    )
+                )
             } else if let deadMain = group.first(where: { $0.serviceType == "1" }) {
-                // Keep only main service "1" for the collapsed hidden no-ETA section; never show dead special departures!
                 results.append(deadMain)
             }
         }
@@ -671,7 +750,13 @@ final class RadarEngine {
                 group.addTask {
                     // Case A: Auto-Relay at Transfer Stop (already arrived at Leg 2 boarding stop!)
                     if let leg2 = pinned.transferLeg, self.isAtTransferHub(pinned: pinned, userPoint: userPoint) {
-                        let leg2Arrivals = await self.etaClient.fetchArrivals(for: leg2)
+                        let leg2Types = self.indexStore.serviceTypesServingSegment(
+                            routeNo: leg2.routeNo,
+                            bound: leg2.boundKMB ?? leg2.boundCTB,
+                            boardingStopID: leg2.boardingStopID,
+                            alightingStopID: leg2.alightingStopID
+                        )
+                        let leg2Arrivals = await self.etaClient.fetchArrivals(for: leg2, serviceTypes: leg2Types)
                         let leg2Fare = self.indexStore.fareForStop(routeKey: leg2.routeKey, stopID: leg2.boardingStopID, at: now)
                         let walkToLeg2 = userPoint?.distanceMeters(to: leg2.boardingPoint) ?? 100.0
                         let targetPt = leg2.alightingPoint ?? destination?.coordinate
@@ -704,10 +789,22 @@ final class RadarEngine {
                         )
                     }
 
-                    // Case B: Pinned 2-Leg Transfer Route (normal departure phase — fetch BOTH legs concurrently!)
+                    // Case B: Pinned 2-Leg Transfer Route (normal departure phase — fetch BOTH legs with all valid branches concurrently!)
                     if let leg2 = pinned.transferLeg {
-                        async let leg1ArrivalsTask = self.etaClient.fetchArrivals(for: pinned)
-                        async let leg2ArrivalsTask = self.etaClient.fetchArrivals(for: leg2)
+                        let leg1Types = self.indexStore.serviceTypesServingSegment(
+                            routeNo: pinned.routeNo,
+                            bound: pinned.boundKMB ?? pinned.boundCTB,
+                            boardingStopID: pinned.boardingStopID,
+                            alightingStopID: pinned.alightingStopID
+                        )
+                        let leg2Types = self.indexStore.serviceTypesServingSegment(
+                            routeNo: leg2.routeNo,
+                            bound: leg2.boundKMB ?? leg2.boundCTB,
+                            boardingStopID: leg2.boardingStopID,
+                            alightingStopID: leg2.alightingStopID
+                        )
+                        async let leg1ArrivalsTask = self.etaClient.fetchArrivals(for: pinned, serviceTypes: leg1Types)
+                        async let leg2ArrivalsTask = self.etaClient.fetchArrivals(for: leg2, serviceTypes: leg2Types)
                         let leg1Arrivals = await leg1ArrivalsTask
                         let leg2Arrivals = await leg2ArrivalsTask
 
@@ -763,8 +860,14 @@ final class RadarEngine {
                         )
                     }
 
-                    // Case C: Direct Pinned Route
-                    let arrivals = await self.etaClient.fetchArrivals(for: pinned)
+                    // Case C: Direct Pinned Route (merges all valid branches passing boarding -> alighting segment)
+                    let directTypes = self.indexStore.serviceTypesServingSegment(
+                        routeNo: pinned.routeNo,
+                        bound: pinned.boundKMB ?? pinned.boundCTB,
+                        boardingStopID: pinned.boardingStopID,
+                        alightingStopID: pinned.alightingStopID
+                    )
+                    let arrivals = await self.etaClient.fetchArrivals(for: pinned, serviceTypes: directTypes)
                     let directFare = self.indexStore.fareForStop(routeKey: pinned.routeKey, stopID: pinned.boardingStopID, at: now)
                     let walkTo = userPoint?.distanceMeters(to: pinned.boardingPoint) ?? 1500.0
                     let endPt = pinned.alightingPoint ?? destination?.coordinate

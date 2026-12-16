@@ -429,6 +429,123 @@ final class KumoCoreTests: XCTestCase {
         XCTAssertEqual(pruned.map(\.routeNo), ["260X"])
     }
 
+    // MARK: - 10. Tuen Mun -> Chai Wan Midday Scenario (961->788 Live, 60X->118P Hidden) (v0.8.1)
+    func testMiddayTuenMunToChaiWanRecommends961To788AndHidesDead118P() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let transfer961To788 = makeCandidate(
+            routeNo: "961",
+            walkMeters: 180,
+            rideMinutes: 55,
+            stopsBetween: 16,
+            fare: 32.7,
+            transfer: TransferLegInfo(
+                secondRouteNo: "788",
+                secondOperatorKind: .ctb,
+                transferStopName: "怡和大廈",
+                transferWalkMeters: 30,
+                secondStopsBetween: 6,
+                secondArrivals: [BusArrival(busOperator: .ctb, etaDate: now.addingTimeInterval(4 * 60), remark: "")],
+                secondLegNoETA: false
+            ),
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(6 * 60), remark: "")]
+        )
+        // Midday: 60X has live ETA, but 118P is peak-only (secondLegNoETA == true)
+        let transfer60XTo118P = makeCandidate(
+            routeNo: "60X",
+            walkMeters: 150,
+            rideMinutes: 52,
+            stopsBetween: 15,
+            fare: 28.0,
+            transfer: TransferLegInfo(
+                secondRouteNo: "118P",
+                secondOperatorKind: .ctb,
+                transferStopName: "海底隧道轉車站",
+                transferWalkMeters: 40,
+                secondStopsBetween: 5,
+                secondArrivals: [],
+                secondLegNoETA: true
+            ),
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(5 * 60), remark: "")]
+        )
+        let dead259S = makeCandidate(routeNo: "259S", walkMeters: 160, rideMinutes: 58, stopsBetween: 14, fare: 26.0, arrivals: [])
+        let dead260B = makeCandidate(routeNo: "260B", walkMeters: 160, rideMinutes: 58, stopsBetween: 14, fare: 26.0, arrivals: [])
+
+        let split = RadarEngine.partitionLiveAndNoETACandidates([transfer60XTo118P, transfer961To788, dead259S, dead260B])
+        XCTAssertEqual(split.live.map(\.routeNo), ["961"])
+        XCTAssertEqual(Set(split.hidden.map(\.routeNo)), Set(["60X", "259S", "260B"]))
+
+        let curated = RadarEngine.applySanityPruning(
+            split.live,
+            isAirportTrip: false,
+            sortMode: .fastest,
+            sortStrategy: .fastestHome,
+            at: now
+        )
+        XCTAssertEqual(curated.count, 1)
+        XCTAssertEqual(curated.first?.routeNo, "961")
+        XCTAssertEqual(curated.first?.transfer?.secondRouteNo, "788")
+    }
+
+    // MARK: - 11. Multi-Branch ServiceType Merge & Duplicate Pinned Deduplication (v0.8.1)
+    func testMultiBranchServiceTypesMergeIntoSingleCardAndDeduplicatePinned() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let branch1 = makeCandidate(
+            routeNo: "961",
+            walkMeters: 180,
+            serviceType: "1",
+            boundKey: "O",
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(10 * 60), remark: "")]
+        )
+        let branch2 = makeCandidate(
+            routeNo: "961",
+            walkMeters: 180,
+            serviceType: "2",
+            boundKey: "O",
+            arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(4 * 60), remark: "經銅鑼灣")]
+        )
+
+        let merged = RadarEngine.mergeServiceTypesAfterETA([branch1, branch2], at: now)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged.first?.arrivals.map { $0.minutesFrom(now) }, [4, 10])
+
+        // Duplicate pinned routes differing only in serviceType must collapse into 1 card
+        let leg2 = PinnedTransferLeg(
+            routeKey: "788-1-O", routeNo: "788", operators: [.ctb],
+            boundKMB: nil, boundCTB: "O", serviceType: "1",
+            boardingStopID: "JARDINE", kmbBoardingStopID: nil, ctbBoardingStopID: "JARDINE",
+            boardingStopName: "怡和大廈", boardingLat: 22.282, boardingLng: 114.158
+        )
+        let pinMain = PinnedRoute(
+            routeKey: "961-1-O", routeNo: "961", operators: [.kmb],
+            boundKMB: "O", boundCTB: nil, serviceType: "1",
+            boardingStopID: "ONTING", boardingStopName: "安定邨",
+            boardingLat: 22.387, boardingLng: 113.975,
+            alightingStopID: "JARDINE", alightingStopName: "怡和大廈",
+            transferLeg: leg2, alwaysPin: false
+        )
+        let pinBranch = PinnedRoute(
+            routeKey: "961-2-O", routeNo: "961", operators: [.kmb],
+            boundKMB: "O", boundCTB: nil, serviceType: "2",
+            boardingStopID: "ONTING", boardingStopName: "安定邨",
+            boardingLat: 22.387, boardingLng: 113.975,
+            alightingStopID: "JARDINE", alightingStopName: "怡和大廈",
+            transferLeg: leg2, alwaysPin: true
+        )
+        let dedupedPins = AppGroupStore.deduplicatePinnedRoutes([pinBranch, pinMain])
+        XCTAssertEqual(dedupedPins.count, 1)
+        XCTAssertEqual(dedupedPins.first?.serviceType, "1")
+        XCTAssertEqual(dedupedPins.first?.alwaysPin, true)
+    }
+
+    // MARK: - 12. Friendly Missed-Bus Text for 0 Minutes (v0.8.1)
+    func testMissedZeroMinutesDisplaysFriendlyArrivalText() {
+        XCTAssertEqual(BusArrival.missedText(minutes: 0), "剛進站趕不上")
+        XCTAssertEqual(BusArrival.missedText(minutes: 0, compact: true), "前班進站")
+        XCTAssertEqual(BusArrival.missedText(minutes: 3), "前3分趕不上")
+    }
+
     // MARK: - Helper
     private func makeCandidate(
         routeNo: String = "968",

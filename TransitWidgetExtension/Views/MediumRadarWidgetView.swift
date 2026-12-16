@@ -63,7 +63,7 @@ struct MediumRadarWidgetView: View {
                     .fixedSize()
                 }
 
-                let liveCandidates = entry.snapshot.candidates.filter { !$0.arrivals.isEmpty }
+                let liveCandidates = entry.snapshot.candidates.filter { !$0.arrivals.isEmpty && !($0.transfer?.secondLegNoETA ?? false) }
                 if liveCandidates.isEmpty {
                     Spacer(minLength: 4)
                     Text(entry.snapshot.statusMessage ?? "附近暫無實時班次 · 點右上刷新")
@@ -128,9 +128,10 @@ struct MediumRadarWidgetView: View {
                 }
 
                 if let missed = missedFirst {
+                    let missedLabel = BusArrival.missedText(minutes: missed.minutesFrom(entry.date))
                     let missedSubtitle = candidate.transfer.map {
-                        "前\(missed.minutesFrom(entry.date))分趕不上 · 轉 \($0.secondRouteNo)"
-                    } ?? "前\(missed.minutesFrom(entry.date))分趕不上 · 步行 \(candidate.walkToStopMinutes) 分"
+                        "\(missedLabel) · 轉 \($0.secondRouteNo)"
+                    } ?? "\(missedLabel) · 步行 \(candidate.walkToStopMinutes) 分"
                     Text(missedSubtitle)
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .monospacedDigit()

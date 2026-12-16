@@ -193,7 +193,7 @@ struct NearbyBusView: View {
                                 .padding(.top, 4)
                             }
 
-                            Color.clear.frame(height: 12)
+                            Color.clear.frame(height: 88)
                         }
                         .padding(.horizontal, metrics.horizontalPadding)
                         .padding(.top, 4)
@@ -290,7 +290,7 @@ struct NearbyBusView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Color.clear.frame(height: 12)
+                    Color.clear.frame(height: 88)
                 }
                 .padding(.horizontal, metrics.horizontalPadding)
                 .padding(.top, 4)
@@ -367,7 +367,7 @@ struct NearbyBusView: View {
                                 .monospacedDigit()
                             if let missed = disp.missedFirst {
                                 Text("·")
-                                Text("前\(missed.minutesFrom(now))分趕不上")
+                                Text(BusArrival.missedText(minutes: missed.minutesFrom(now)))
                                     .monospacedDigit()
                                     .foregroundStyle(tokens.statusWarning)
                             }

@@ -321,7 +321,9 @@ struct PinnedRouteSheet: View {
                         .foregroundStyle(tokens.textMuted)
 
                     searchField(placeholder: "輸入路線號（如 60X、968、101）…", text: $routeQuery) { newValue in
-                        routeResults = BusIndexStore.shared.searchRoutes(query: newValue, limit: 40)
+                        routeResults = Self.deduplicateSearchBranches(
+                            BusIndexStore.shared.searchRoutes(query: newValue, limit: 60)
+                        )
                     }
 
                     if !BusIndexStore.shared.hasLocalIndex {
@@ -447,6 +449,16 @@ struct PinnedRouteSheet: View {
                 }
 
                 alwaysPinCard
+
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.merge")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.isDark ? tokens.textSecondary : tokens.accentSkyDeep)
+                    Text("已自動整合途經此區間的所有班次分支")
+                        .font(.system(.caption2, design: .rounded, weight: .medium))
+                        .foregroundStyle(tokens.textMuted)
+                }
+                .padding(.horizontal, 4)
 
                 if editingPinnedID == nil, let revPreview = cachedDirectReverse {
                     reversePreviewCard(revPreview)
@@ -982,7 +994,29 @@ struct PinnedRouteSheet: View {
     }
 
     private func loadLeg1Routes() {
-        routeResults = BusIndexStore.shared.searchRoutes(query: routeQuery, limit: 40)
+        routeResults = Self.deduplicateSearchBranches(
+            BusIndexStore.shared.searchRoutes(query: routeQuery, limit: 60)
+        )
+    }
+
+    /// Groups multiple `serviceType` branches of the same `(routeNo, bound, destZh)` into a single clean entry
+    /// (preferring `serviceType == "1"`), since all branches serving the chosen stop segment are auto-merged!
+    private static func deduplicateSearchBranches(_ list: [BusRouteRecord]) -> [BusRouteRecord] {
+        var order: [String] = []
+        var byKey: [String: BusRouteRecord] = [:]
+        for r in list {
+            let bound = r.boundKMB ?? r.boundCTB ?? ""
+            let key = "\(r.routeNo.uppercased())|\(bound)|\(r.destZh)"
+            if let existing = byKey[key] {
+                if r.serviceType == "1" && existing.serviceType != "1" {
+                    byKey[key] = r
+                }
+            } else {
+                order.append(key)
+                byKey[key] = r
+            }
+        }
+        return order.compactMap { byKey[$0] }
     }
 
     private func selectLeg1Route(_ route: BusRouteRecord) {

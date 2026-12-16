@@ -411,6 +411,14 @@ struct BusArrival: Codable, Identifiable, Equatable {
         let diff = etaDate.timeIntervalSince(now)
         return max(0, Int(floor(diff / 60.0)))
     }
+
+    /// Friendly missed-bus label: replaces awkward "前 0 分趕不上" with "剛進站趕不上" (or "前班進站" when compact).
+    static func missedText(minutes: Int, compact: Bool = false) -> String {
+        if minutes <= 0 {
+            return compact ? "前班進站" : "剛進站趕不上"
+        }
+        return "前\(minutes)分趕不上"
+    }
 }
 
 struct TransferLegInfo: Codable, Equatable {
@@ -420,6 +428,7 @@ struct TransferLegInfo: Codable, Equatable {
     let transferWalkMeters: Double
     let secondStopsBetween: Int
     let secondArrivals: [BusArrival]?
+    let secondLegNoETA: Bool
 
     init(
         secondRouteNo: String,
@@ -427,7 +436,8 @@ struct TransferLegInfo: Codable, Equatable {
         transferStopName: String,
         transferWalkMeters: Double,
         secondStopsBetween: Int,
-        secondArrivals: [BusArrival]? = nil
+        secondArrivals: [BusArrival]? = nil,
+        secondLegNoETA: Bool = false
     ) {
         self.secondRouteNo = secondRouteNo
         self.secondOperatorKind = secondOperatorKind
@@ -435,6 +445,23 @@ struct TransferLegInfo: Codable, Equatable {
         self.transferWalkMeters = transferWalkMeters
         self.secondStopsBetween = secondStopsBetween
         self.secondArrivals = secondArrivals
+        self.secondLegNoETA = secondLegNoETA
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case secondRouteNo, secondOperatorKind, transferStopName
+        case transferWalkMeters, secondStopsBetween, secondArrivals, secondLegNoETA
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        secondRouteNo = try c.decode(String.self, forKey: .secondRouteNo)
+        secondOperatorKind = try c.decode(RouteOperatorKind.self, forKey: .secondOperatorKind)
+        transferStopName = try c.decode(String.self, forKey: .transferStopName)
+        transferWalkMeters = try c.decode(Double.self, forKey: .transferWalkMeters)
+        secondStopsBetween = try c.decode(Int.self, forKey: .secondStopsBetween)
+        secondArrivals = try c.decodeIfPresent([BusArrival].self, forKey: .secondArrivals)
+        secondLegNoETA = try c.decodeIfPresent(Bool.self, forKey: .secondLegNoETA) ?? false
     }
 }
 

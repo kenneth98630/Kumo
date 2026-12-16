@@ -331,16 +331,44 @@ final class AppGroupStore {
               let list = try? decoder.decode([PinnedRoute].self, from: data) else {
             return []
         }
-        return list
+        return Self.deduplicatePinnedRoutes(list)
     }
 
     func savePinnedRoutes(_ list: [PinnedRoute], source: String = "MainApp") {
         ioLock.lock()
         defer { ioLock.unlock() }
-        if let data = try? encoder.encode(list) {
+        let cleaned = Self.deduplicatePinnedRoutes(list)
+        if let data = try? encoder.encode(cleaned) {
             writeSharedData(data, fileName: Files.pinnedRoutes, defaultsKey: Keys.pinnedRoutes)
             touchDiagnosticsWrite(source: source)
         }
+    }
+
+    /// Automatically merges duplicate pinned routes that share the same route, direction,
+    /// boarding/alighting stops, transfer Leg 2 route, and destination (differing only in `serviceType`).
+    static func deduplicatePinnedRoutes(_ list: [PinnedRoute]) -> [PinnedRoute] {
+        var order: [String] = []
+        var byKey: [String: PinnedRoute] = [:]
+        for item in list {
+            let bound = item.boundKMB ?? item.boundCTB ?? ""
+            let leg2Route = item.transferLeg?.routeNo.uppercased() ?? ""
+            let destKey = item.destinationID?.uuidString ?? "ALL"
+            let key = "\(item.routeNo.uppercased())|\(bound)|\(item.boardingStopID)|\(item.alightingStopID ?? "")|\(leg2Route)|\(destKey)"
+            if var existing = byKey[key] {
+                if item.serviceType == "1" && existing.serviceType != "1" {
+                    var promoted = item
+                    promoted.alwaysPin = promoted.alwaysPin || existing.alwaysPin
+                    byKey[key] = promoted
+                } else {
+                    existing.alwaysPin = existing.alwaysPin || item.alwaysPin
+                    byKey[key] = existing
+                }
+            } else {
+                order.append(key)
+                byKey[key] = item
+            }
+        }
+        return order.compactMap { byKey[$0] }
     }
 
     /// Cycles activeDestinationID to the next saved destination in order (for Widget one-tap switching).

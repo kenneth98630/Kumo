@@ -77,7 +77,7 @@ struct RouteCardView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "clock.badge.exclamationmark")
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("前 \(missed.minutesFrom(now)) 分趕不上")
+                            Text(BusArrival.missedText(minutes: missed.minutesFrom(now)))
                                 .strikethrough(!disp.allMissed)
                         }
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -284,6 +284,9 @@ struct RouteCardView: View {
     }
 
     private func transferFooterText(_ transfer: TransferLegInfo) -> String {
+        if transfer.secondLegNoETA {
+            return "轉 \(transfer.secondRouteNo)（\(transfer.transferStopName)）· 第 2 程暫無班次"
+        }
         let estNote = candidate.isEstimatedFare ? " · 未計轉乘優惠" : ""
         if let leg2ETAs = transfer.secondArrivals, !leg2ETAs.isEmpty {
             let mins = leg2ETAs.prefix(2).map { item -> String in

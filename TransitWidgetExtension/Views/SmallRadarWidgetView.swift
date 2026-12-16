@@ -17,7 +17,7 @@ struct SmallRadarWidgetView: View {
 
     @ViewBuilder
     private func contentView(wm: AdaptiveWidgetMetrics) -> some View {
-        if let top = entry.snapshot.candidates.first(where: { !$0.arrivals.isEmpty }) {
+        if let top = entry.snapshot.candidates.first(where: { !$0.arrivals.isEmpty && !($0.transfer?.secondLegNoETA ?? false) }) {
             let disp = top.displayArrivals(at: entry.date)
             let primary = disp.primary
             let secondary = disp.secondary.first
@@ -209,7 +209,7 @@ struct SmallRadarWidgetView: View {
     private func subtitleText(for candidate: RadarCandidate, missedFirst: BusArrival?, includeFare: Bool) -> String {
         let farePart = includeFare ? (candidate.formattedFare.map { " · \($0)" } ?? "") : ""
         if let missed = missedFirst {
-            return "前\(missed.minutesFrom(entry.date))分趕不上\(farePart)"
+            return "\(BusArrival.missedText(minutes: missed.minutesFrom(entry.date), compact: !includeFare))\(farePart)"
         }
         if candidate.isFarPinned {
             return String(format: "距站 %.1f km%@", candidate.walkToStopMeters / 1000.0, farePart)

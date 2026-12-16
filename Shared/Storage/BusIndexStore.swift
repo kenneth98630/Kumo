@@ -17,6 +17,8 @@ struct TransferRouteMatch {
     let secondRoute: BusRouteRecord
     let transferAlightStop: BusStopRecord
     let transferBoardStop: BusStopRecord
+    let secondKMBBoardStopID: String?
+    let secondCTBBoardStopID: String?
     let finalAlightStop: BusStopRecord
     let transferWalkMeters: Double
     let secondStopsBetween: Int
@@ -1633,23 +1635,60 @@ final class BusIndexStore {
 
         guard !leg1ByRouteCo.isEmpty, !leg2ByRouteCo.isEmpty else { return [] }
 
-        // Deduplicate per routeKey (prefer primary operator) and cap candidate count to strictly protect WidgetKit 30MB RAM budget
+        // Deduplicate by (routeNo, bound) preferring serviceType == "1" so special morning branches
+        // never crowd out all-day trunk lines (e.g. 961, 788) from the transfer candidate pool!
         #if WIDGET_EXTENSION
-        let maxLegCandidates = 20
+        let maxLegCandidates = 24
         #else
-        let maxLegCandidates = 35
+        let maxLegCandidates = 45
         #endif
+
+        func preferBetterLeg1(_ a: Leg1Board, _ b: Leg1Board) -> Leg1Board {
+            if a.route.serviceType != b.route.serviceType {
+                return a.route.serviceType == "1" ? a : b
+            }
+            return a.walkMeters <= b.walkMeters ? a : b
+        }
+        func preferBetterLeg2(_ a: Leg2Alight, _ b: Leg2Alight) -> Leg2Alight {
+            if a.route.serviceType != b.route.serviceType {
+                return a.route.serviceType == "1" ? a : b
+            }
+            return a.walkMeters <= b.walkMeters ? a : b
+        }
+
         let leg1List = Array(
-            Dictionary(leg1ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 })
-                .values
-                .sorted { $0.walkMeters < $1.walkMeters }
-                .prefix(maxLegCandidates)
+            Dictionary(
+                leg1ByRouteCo.values.map { item -> (String, Leg1Board) in
+                    let b = item.route.boundKMB ?? item.route.boundCTB ?? ""
+                    return ("\(item.route.routeNo.uppercased())|\(b)", item)
+                },
+                uniquingKeysWith: preferBetterLeg1
+            )
+            .values
+            .sorted { lhs, rhs in
+                if lhs.route.serviceType != rhs.route.serviceType, abs(lhs.walkMeters - rhs.walkMeters) < 150 {
+                    return lhs.route.serviceType == "1"
+                }
+                return lhs.walkMeters < rhs.walkMeters
+            }
+            .prefix(maxLegCandidates)
         )
         let leg2List = Array(
-            Dictionary(leg2ByRouteCo.values.map { ($0.route.routeKey, $0) }, uniquingKeysWith: { $0.walkMeters < $1.walkMeters ? $0 : $1 })
-                .values
-                .sorted { $0.walkMeters < $1.walkMeters }
-                .prefix(maxLegCandidates)
+            Dictionary(
+                leg2ByRouteCo.values.map { item -> (String, Leg2Alight) in
+                    let b = item.route.boundKMB ?? item.route.boundCTB ?? ""
+                    return ("\(item.route.routeNo.uppercased())|\(b)", item)
+                },
+                uniquingKeysWith: preferBetterLeg2
+            )
+            .values
+            .sorted { lhs, rhs in
+                if lhs.route.serviceType != rhs.route.serviceType, abs(lhs.walkMeters - rhs.walkMeters) < 150 {
+                    return lhs.route.serviceType == "1"
+                }
+                return lhs.walkMeters < rhs.walkMeters
+            }
+            .prefix(maxLegCandidates)
         )
 
         // 3. Build 200m spatial grid of Leg 2 upstream stops (seq < alightSeq)
@@ -1783,6 +1822,8 @@ final class BusIndexStore {
                                 secondRoute: node.leg2.route,
                                 transferAlightStop: t1Stop,
                                 transferBoardStop: node.stop,
+                                secondKMBBoardStopID: node.leg2.co == .kmb ? node.stop.id : nil,
+                                secondCTBBoardStopID: node.leg2.co == .ctb ? node.stop.id : nil,
                                 finalAlightStop: node.leg2.alightStop,
                                 transferWalkMeters: transferWalk,
                                 secondStopsBetween: stops2,
@@ -1797,10 +1838,91 @@ final class BusIndexStore {
         }
         sqlite3_finalize(stmt)
 
-        return bestByPair.values
-            .sorted { $0.score < $1.score }
-            .prefix(maxResults)
-            .map(\.match)
+        // Diversity-quota selection: max 2 slots per Leg-1 route and max 2 slots per Leg-2 route
+        // so peak-only routes (e.g. 118P) never crowd out all-day trunk transfers (e.g. 961 -> 788).
+        let sortedAll = bestByPair.values.sorted { $0.score < $1.score }
+        var selected: [TransferRouteMatch] = []
+        var leg1Counts: [String: Int] = [:]
+        var leg2Counts: [String: Int] = [:]
+
+        for item in sortedAll {
+            if selected.count >= maxResults { break }
+            let r1 = item.match.firstLeg.route.routeNo.uppercased()
+            let r2 = item.match.secondRoute.routeNo.uppercased()
+            if (leg1Counts[r1] ?? 0) >= 2 || (leg2Counts[r2] ?? 0) >= 2 {
+                continue
+            }
+            leg1Counts[r1, default: 0] += 1
+            leg2Counts[r2, default: 0] += 1
+            selected.append(item.match)
+        }
+        return selected
+    }
+
+    /// Finds ALL `serviceType` values for `(routeNo, bound)` that pass BOTH `boardingStopID` and `alightingStopID`
+    /// (with `seq(alight) > seq(board)`). If `alightingStopID` is nil, returns all `serviceType`s serving `boardingStopID`.
+    /// Short-turn branches that skip `alightingStopID` are automatically excluded!
+    func serviceTypesServingSegment(
+        routeNo: String,
+        bound: String?,
+        boardingStopID: String,
+        alightingStopID: String?
+    ) -> [String] {
+        guard let db = openReadOnlyDatabase() else { return ["1"] }
+        defer { sqlite3_close(db) }
+
+        var found: [String] = []
+        let sql: String
+        if alightingStopID != nil {
+            sql = """
+            SELECT DISTINCT r.service_type
+            FROM routes r
+            JOIN route_stops b ON b.route_key = r.route_key AND b.stop_id = ?
+            JOIN route_stops a ON a.route_key = r.route_key AND a.co = b.co AND a.stop_id = ? AND a.seq > b.seq
+            WHERE UPPER(r.route_no) = UPPER(?)
+              AND (? = '' OR r.bound_kmb = ? OR r.bound_ctb = ?);
+            """
+        } else {
+            sql = """
+            SELECT DISTINCT r.service_type
+            FROM routes r
+            JOIN route_stops b ON b.route_key = r.route_key AND b.stop_id = ?
+            WHERE UPPER(r.route_no) = UPPER(?)
+              AND (? = '' OR r.bound_kmb = ? OR r.bound_ctb = ?);
+            """
+        }
+
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            let bStr = bound ?? ""
+            if let aID = alightingStopID {
+                sqlite3_bind_text(stmt, 1, boardingStopID, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, aID, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, routeNo, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, bStr, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 5, bStr, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 6, bStr, -1, sqliteTransient)
+            } else {
+                sqlite3_bind_text(stmt, 1, boardingStopID, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, routeNo, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, bStr, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, bStr, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 5, bStr, -1, sqliteTransient)
+            }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let st = columnString(stmt, 0)
+                if !st.isEmpty && !found.contains(st) {
+                    found.append(st)
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+
+        return found.sorted { lhs, rhs in
+            if lhs == "1" { return true }
+            if rhs == "1" { return false }
+            return lhs < rhs
+        }
     }
 
     private func parseRoute(stmt: OpaquePointer?) -> BusRouteRecord {
