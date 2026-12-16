@@ -124,10 +124,10 @@ class RadarEngine(context: Context) {
 
         if (!alreadyAtDest) {
             directMatches = indexStore.findDirectRoutes(userPoint, destination.coordinate, searchRadius, blockedSet)
-            // Always evaluate efficient 1-transfer candidates alongside direct routes
-            // so fast 1-transfer options (saving >= 5 min) can compete fairly.
+            // Always evaluate up to 18 diverse 1-transfer candidates alongside direct routes
+            // so cross-operator trunk transfers enter live Leg 1 + Leg 2 ETA verification.
             transferMatches = indexStore.findOneTransferRoutes(
-                userPoint, destination.coordinate, searchRadius, blockedSet, maxResults = 6
+                userPoint, destination.coordinate, searchRadius, blockedSet, maxResults = 18
             )
         }
 
@@ -191,12 +191,44 @@ class RadarEngine(context: Context) {
             .take(16)
 
         val walkSpeed = prefs.walkingPace.metersPerMinute
+
+        // Pre-fetch KMB stop-eta batches ONCE per unique KMB boarding stop across all direct + transfer Leg-1 candidates!
+        val uniqueKmbBoardStops = (shortlistedDirect.mapNotNull { it.kmbBoardingStopID } +
+            dedupedTransfer.mapNotNull { it.firstLeg.kmbBoardingStopID }).distinct()
+        val kmbBatchesByStop: Map<String, Map<String, List<BusArrival>>> = if (uniqueKmbBoardStops.isEmpty()) {
+            emptyMap()
+        } else {
+            coroutineScope {
+                uniqueKmbBoardStops.map { sid ->
+                    async { sid to etaClient.fetchKMBStopBatch(sid) }
+                }.awaitAll().toMap()
+            }
+        }
+
         val (pinnedCands, rawRadarCands) = coroutineScope {
             val pJob = async { fetchPinnedCandidates(activePinned, userPoint, destination, now, walkSpeed, prefs.sortStrategy) }
             val rJob = async {
                 val directJobs = shortlistedDirect.map { match ->
                     async {
-                        val arrivals = etaClient.fetchArrivals(match)
+                        val combinedETAs = mutableListOf<BusArrival>()
+                        match.kmbBoardingStopID?.let { ksid ->
+                            kmbBatchesByStop[ksid]?.let { stopBatch ->
+                                combinedETAs.addAll(
+                                    etaClient.extractFromKMBStopBatch(
+                                        batch = stopBatch,
+                                        routeNo = match.route.routeNo,
+                                        expectedBound = match.route.boundKMB,
+                                        serviceTypes = listOf(match.route.serviceType)
+                                    )
+                                )
+                            }
+                        }
+                        match.ctbBoardingStopID?.let { csid ->
+                            combinedETAs.addAll(
+                                etaClient.fetchCTBForNearby(csid, match.route.routeNo, match.route.boundCTB)
+                            )
+                        }
+                        val arrivals = etaClient.mergeArrivals(combinedETAs)
                         val boundKey = match.route.boundKMB ?: match.route.boundCTB ?: ""
                         RadarCandidate(
                             routeKey = match.route.routeKey,
@@ -225,7 +257,52 @@ class RadarEngine(context: Context) {
                 }
                 val transferJobs = dedupedTransfer.map { tm ->
                     async {
-                        val arrivals = etaClient.fetchArrivals(tm.firstLeg)
+                        val leg1Bound = tm.firstLeg.route.boundKMB ?: tm.firstLeg.route.boundCTB
+                        val leg1Types = indexStore.serviceTypesServingSegment(
+                            routeNo = tm.firstLeg.route.routeNo,
+                            bound = leg1Bound,
+                            boardingStopID = tm.firstLeg.boardingStop.id,
+                            alightingStopID = tm.transferAlightStop.id
+                        )
+                        val leg1Raw = mutableListOf<BusArrival>()
+                        tm.firstLeg.kmbBoardingStopID?.let { ksid ->
+                            kmbBatchesByStop[ksid]?.let { stopBatch ->
+                                leg1Raw.addAll(
+                                    etaClient.extractFromKMBStopBatch(
+                                        batch = stopBatch,
+                                        routeNo = tm.firstLeg.route.routeNo,
+                                        expectedBound = tm.firstLeg.route.boundKMB,
+                                        serviceTypes = leg1Types
+                                    )
+                                )
+                            }
+                        }
+                        tm.firstLeg.ctbBoardingStopID?.let { csid ->
+                            leg1Raw.addAll(
+                                etaClient.fetchCTBForNearby(csid, tm.firstLeg.route.routeNo, tm.firstLeg.route.boundCTB)
+                            )
+                        }
+                        val arrivals = etaClient.mergeArrivals(leg1Raw)
+
+                        // Strictly verify Leg 2 live ETA ONLY when Leg 1 actually has live departures!
+                        val leg2Arrivals = if (arrivals.isNotEmpty()) {
+                            val leg2Bound = tm.secondRoute.boundKMB ?: tm.secondRoute.boundCTB
+                            val leg2Types = indexStore.serviceTypesServingSegment(
+                                routeNo = tm.secondRoute.routeNo,
+                                bound = leg2Bound,
+                                boardingStopID = tm.transferBoardStop.id,
+                                alightingStopID = tm.finalAlightStop.id
+                            )
+                            etaClient.fetchArrivalsForTransferSecondLeg(
+                                route = tm.secondRoute,
+                                kmbStopID = tm.secondKMBBoardStopID,
+                                ctbStopID = tm.secondCTBBoardStopID,
+                                serviceTypes = leg2Types
+                            )
+                        } else {
+                            emptyList()
+                        }
+
                         val r1 = BusRouteFilter.estimatedRideMinutes(
                             from = tm.firstLeg.boardingStop.point,
                             to = tm.transferAlightStop.point,
@@ -257,7 +334,9 @@ class RadarEngine(context: Context) {
                                 secondOperatorKind = tm.secondRoute.operatorKind,
                                 transferStopName = tm.transferAlightStop.nameZh,
                                 transferWalkMeters = tm.transferWalkMeters,
-                                secondStopsBetween = tm.secondStopsBetween
+                                secondStopsBetween = tm.secondStopsBetween,
+                                secondArrivals = leg2Arrivals,
+                                secondLegNoETA = arrivals.isNotEmpty() && leg2Arrivals.isEmpty()
                             ),
                             walkSpeedMetersPerMin = walkSpeed,
                             fareHKD = run {
@@ -275,12 +354,11 @@ class RadarEngine(context: Context) {
             pJob.await() to rJob.await()
         }
 
-        // 1. Post-ETA smart merge across serviceTypes (never let dead special departure overwrite main "1"!)
+        // 1. Post-ETA smart merge across serviceTypes (merges all live branches serving the same segment into 1 card!)
         val mergedRadar = mergeServiceTypesAfterETA(rawRadarCands, now)
 
-        // 2. Separate live-ETA routes vs no-ETA routes (hide no-ETA non-pinned routes into collapsible footer)
-        val activeRadar = mergedRadar.filter { it.arrivals.isNotEmpty() }
-        val hiddenNoETARadar = mergedRadar.filter { it.arrivals.isEmpty() }
+        // 2. Hard filter: a candidate is live ONLY if Leg 1 has live ETA AND (if transfer) Leg 2 ALSO has live ETA!
+        val (activeRadar, hiddenNoETARadar) = partitionLiveAndNoETACandidates(mergedRadar)
 
         // 3. Apply 4-layer sanity pruning + sorting + top-8 curation
         val prunedActiveRadar = applySanityPruning(
@@ -291,9 +369,13 @@ class RadarEngine(context: Context) {
         )
 
         val combined = pinnedCands + prunedActiveRadar
-        val hasAnyActive = combined.any { it.arrivals.isNotEmpty() }
+        val queriedCount = shortlistedDirect.size + dedupedTransfer.size
+        val liveCount = combined.count { it.arrivals.isNotEmpty() && !(it.transfer?.secondLegNoETA ?: false) }
+        val allKmbBatchesEmpty = uniqueKmbBoardStops.isNotEmpty() && kmbBatchesByStop.values.all { it.isEmpty() }
         val statusMsg = when {
-            !hasAnyActive && (combined.isNotEmpty() || hiddenNoETARadar.isNotEmpty()) -> "附近暫無實時班次（可能已收車或尾班車已過）"
+            liveCount == 0 && queriedCount > 0 -> {
+                if (allKmbBatchesEmpty) "實時班次載入逾時，點右上角重試" else "附近路線目前暫無實時班次"
+            }
             usedCached -> "使用上次位置 · 點右上刷新"
             else -> null
         }
@@ -308,8 +390,21 @@ class RadarEngine(context: Context) {
             statusMessage = statusMsg,
             indexVersion = indexMeta?.version,
             distantPinnedCount = distantPinnedCount,
-            hiddenNoETACandidates = hiddenNoETARadar
+            hiddenNoETACandidates = hiddenNoETARadar,
+            queriedRouteCount = queriedCount,
+            liveRouteCount = liveCount
         ).also { prefsStore.saveSnapshot(it) }
+    }
+
+    private fun partitionLiveAndNoETACandidates(candidates: List<RadarCandidate>): Pair<List<RadarCandidate>, List<RadarCandidate>> {
+        val live = mutableListOf<RadarCandidate>()
+        val hidden = mutableListOf<RadarCandidate>()
+        for (c in candidates) {
+            val leg1Live = c.arrivals.isNotEmpty()
+            val leg2Dead = c.transfer?.secondLegNoETA ?: false
+            if (leg1Live && !leg2Dead) live.add(c) else hidden.add(c)
+        }
+        return live to hidden
     }
 
     private fun mergeServiceTypesAfterETA(candidates: List<RadarCandidate>, nowMillis: Long): List<RadarCandidate> {
@@ -323,26 +418,24 @@ class RadarEngine(context: Context) {
         for (group in grouped.values) {
             val liveMain = group.filter { it.serviceType == "1" && it.arrivals.isNotEmpty() }
             val liveSpecial = group.filter { it.serviceType != "1" && it.arrivals.isNotEmpty() }
+            val allLive = liveMain + liveSpecial
 
-            val bestMain = liveMain.minByOrNull { it.estimatedTotalMinutes(nowMillis) }
-            if (bestMain != null) {
-                val mainETA = bestMain.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999
-                val fasterSpecial = liveSpecial.minByOrNull {
-                    it.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999
-                }
-                val specETA = fasterSpecial?.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis)
-                if (fasterSpecial != null && specETA != null && specETA < mainETA) {
-                    results.add(fasterSpecial)
+            if (allLive.isNotEmpty()) {
+                val mergedETAs = etaClient.mergeArrivals(allLive.flatMap { it.arrivals })
+                val bestMain = liveMain.minByOrNull { it.estimatedTotalMinutes(nowMillis) }
+                val base = if (bestMain != null) {
+                    val mainETA = bestMain.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999
+                    val fasterSpecial = liveSpecial.minByOrNull {
+                        it.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis) ?: 999
+                    }
+                    val specETA = fasterSpecial?.primaryCatchableArrival(nowMillis)?.minutesFrom(nowMillis)
+                    if (fasterSpecial != null && specETA != null && specETA < mainETA) fasterSpecial else bestMain
                 } else {
-                    results.add(bestMain)
+                    liveSpecial.minBy { it.estimatedTotalMinutes(nowMillis) }
                 }
+                results.add(base.copy(arrivals = mergedETAs))
             } else {
-                val bestSpecial = liveSpecial.minByOrNull { it.estimatedTotalMinutes(nowMillis) }
-                if (bestSpecial != null) {
-                    results.add(bestSpecial)
-                } else {
-                    group.firstOrNull { it.serviceType == "1" }?.let { results.add(it) }
-                }
+                group.firstOrNull { it.serviceType == "1" }?.let { results.add(it) }
             }
         }
         return results
@@ -448,7 +541,13 @@ class RadarEngine(context: Context) {
                 val leg2 = pinned.transferLeg
                 // Case A: Auto-Relay at Transfer Stop
                 if (leg2 != null && isAtTransferHub(pinned, userPoint)) {
-                    val leg2Arrivals = etaClient.fetchArrivals(leg2)
+                    val leg2Types = indexStore.serviceTypesServingSegment(
+                        routeNo = leg2.routeNo,
+                        bound = leg2.boundKMB ?: leg2.boundCTB,
+                        boardingStopID = leg2.boardingStopID,
+                        alightingStopID = leg2.alightingStopID
+                    )
+                    val leg2Arrivals = etaClient.fetchArrivals(leg2, leg2Types)
                     val walkTo = userPoint?.distanceMetersTo(leg2.boardingPoint) ?: 100.0
                     val endPt = leg2.alightingPoint ?: destination?.coordinate
                     val rideDist = endPt?.let { leg2.boardingPoint.distanceMetersTo(it) } ?: 4000.0
@@ -476,10 +575,22 @@ class RadarEngine(context: Context) {
                     )
                 }
 
-                // Case B: Pinned 2-Leg Transfer Route (concurrent dual-leg ETA)
+                // Case B: Pinned 2-Leg Transfer Route (concurrent dual-leg ETA with all valid branches)
                 if (leg2 != null) {
-                    val l1Job = async { etaClient.fetchArrivals(pinned) }
-                    val l2Job = async { etaClient.fetchArrivals(leg2) }
+                    val leg1Types = indexStore.serviceTypesServingSegment(
+                        routeNo = pinned.routeNo,
+                        bound = pinned.boundKMB ?: pinned.boundCTB,
+                        boardingStopID = pinned.boardingStopID,
+                        alightingStopID = pinned.alightingStopID
+                    )
+                    val leg2Types = indexStore.serviceTypesServingSegment(
+                        routeNo = leg2.routeNo,
+                        bound = leg2.boundKMB ?: leg2.boundCTB,
+                        boardingStopID = leg2.boardingStopID,
+                        alightingStopID = leg2.alightingStopID
+                    )
+                    val l1Job = async { etaClient.fetchArrivals(pinned, leg1Types) }
+                    val l2Job = async { etaClient.fetchArrivals(leg2, leg2Types) }
                     val l1Arr = l1Job.await()
                     val l2Arr = l2Job.await()
 
@@ -526,8 +637,14 @@ class RadarEngine(context: Context) {
                     )
                 }
 
-                // Case C: Direct Pinned Route
-                val arrivals = etaClient.fetchArrivals(pinned)
+                // Case C: Direct Pinned Route (merges all valid branches passing boarding -> alighting segment)
+                val directTypes = indexStore.serviceTypesServingSegment(
+                    routeNo = pinned.routeNo,
+                    bound = pinned.boundKMB ?: pinned.boundCTB,
+                    boardingStopID = pinned.boardingStopID,
+                    alightingStopID = pinned.alightingStopID
+                )
+                val arrivals = etaClient.fetchArrivals(pinned, directTypes)
                 val walkTo = userPoint?.distanceMetersTo(pinned.boardingPoint) ?: 1500.0
                 val endPt = pinned.alightingPoint ?: destination?.coordinate
                 val rideDist = endPt?.let { pinned.boardingPoint.distanceMetersTo(it) } ?: 5000.0

@@ -124,7 +124,7 @@ fun HomeRadarScreen(viewModel: RadarViewModel) {
                     val snap = state.snapshot!!
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item(key = "top_bar") {

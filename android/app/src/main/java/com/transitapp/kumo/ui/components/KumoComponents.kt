@@ -477,7 +477,7 @@ fun RouteCard(
 
                 if (missedFirst != null) {
                     Text(
-                        text = "錯過 ${missedFirst.minutesFrom(nowMillis)}分（趕不上）",
+                        text = BusArrival.missedText(missedFirst.minutesFrom(nowMillis)),
                         color = tokens.textMuted,
                         fontSize = 11.sp,
                         textDecoration = TextDecoration.LineThrough,
@@ -553,14 +553,16 @@ fun RouteCard(
         // Transfer footer or Hero alighting stop
         val transfer = candidate.transfer
         if (transfer != null) {
-            val leg2Text = if (transfer.secondArrivals.isNotEmpty()) {
-                val minsStr = transfer.secondArrivals.take(2).joinToString(" / ") {
-                    val m = it.minutesFrom(nowMillis)
-                    if (m == 0) "即將" else "${m}分"
+            val leg2Text = when {
+                transfer.secondLegNoETA -> "轉 ${transfer.secondRouteNo}（${transfer.transferStopName}）· 第 2 程暫無班次"
+                transfer.secondArrivals.isNotEmpty() -> {
+                    val minsStr = transfer.secondArrivals.take(2).joinToString(" / ") {
+                        val m = it.minutesFrom(nowMillis)
+                        if (m == 0) "即將" else "${m}分"
+                    }
+                    "轉 ${transfer.secondRouteNo}（${transfer.transferStopName}）· 即時 $minsStr"
                 }
-                "轉 ${transfer.secondRouteNo}（${transfer.transferStopName}）· 即時 $minsStr"
-            } else {
-                "於 ${transfer.transferStopName} 轉乘 ${transfer.secondRouteNo} → ${candidate.alightingStopName}"
+                else -> "於 ${transfer.transferStopName} 轉乘 ${transfer.secondRouteNo} → ${candidate.alightingStopName}"
             }
             Text(
                 text = "↳ $leg2Text",

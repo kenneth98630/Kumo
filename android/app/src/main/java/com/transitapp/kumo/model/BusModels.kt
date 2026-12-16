@@ -268,6 +268,15 @@ data class BusArrival(
         val diffSec = (etaEpochMillis - nowMillis) / 1000.0
         return max(0, floor(diffSec / 60.0).toInt())
     }
+
+    companion object {
+        fun missedText(minutes: Int, compact: Boolean = false): String {
+            if (minutes <= 0) {
+                return if (compact) "前班進站" else "剛進站趕不上"
+            }
+            return "前${minutes}分趕不上"
+        }
+    }
 }
 
 @Serializable
@@ -277,7 +286,8 @@ data class TransferLegInfo(
     val transferStopName: String,
     val transferWalkMeters: Double,
     val secondStopsBetween: Int,
-    val secondArrivals: List<BusArrival> = emptyList()
+    val secondArrivals: List<BusArrival> = emptyList(),
+    val secondLegNoETA: Boolean = false
 )
 
 @Serializable
@@ -362,7 +372,9 @@ data class RadarSnapshot(
     val statusMessage: String? = null,
     val indexVersion: String? = null,
     val distantPinnedCount: Int = 0,
-    val hiddenNoETACandidates: List<RadarCandidate> = emptyList()
+    val hiddenNoETACandidates: List<RadarCandidate> = emptyList(),
+    val queriedRouteCount: Int = 0,
+    val liveRouteCount: Int = 0
 ) {
     val distanceToDestinationKm: Double?
         get() = if (userLocation != null && destination != null) {

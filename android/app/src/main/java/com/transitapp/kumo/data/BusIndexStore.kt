@@ -15,6 +15,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -34,6 +35,8 @@ data class TransferRouteMatch(
     val secondRoute: BusRouteRecord,
     val transferAlightStop: BusStopRecord,
     val transferBoardStop: BusStopRecord,
+    val secondKMBBoardStopID: String? = null,
+    val secondCTBBoardStopID: String? = null,
     val finalAlightStop: BusStopRecord,
     val transferWalkMeters: Double,
     val secondStopsBetween: Int,
@@ -966,8 +969,50 @@ class BusIndexStore(
 
             if (leg1Map.isEmpty() || leg2Map.isEmpty()) return@use emptyList()
 
-            val leg1List = leg1Map.values.groupBy { it.route.routeKey }.values.map { it.minBy { x -> x.walkMeters } }
-            val leg2List = leg2Map.values.groupBy { it.route.routeKey }.values.map { it.minBy { x -> x.walkMeters } }
+            // Deduplicate by (routeNo, bound) preferring serviceType == "1" so special morning branches
+            // never crowd out all-day trunk lines (e.g. 961, 788); cap at 45 for both App and Widget.
+            val maxLegCandidates = 45
+            val leg1List = leg1Map.values
+                .groupBy { "${it.route.routeNo.uppercase(Locale.US)}|${it.route.boundKMB ?: it.route.boundCTB ?: ""}" }
+                .values
+                .map { group ->
+                    group.reduce { a, b ->
+                        when {
+                            a.route.serviceType != b.route.serviceType -> if (a.route.serviceType == "1") a else b
+                            a.walkMeters <= b.walkMeters -> a
+                            else -> b
+                        }
+                    }
+                }
+                .sortedWith { lhs, rhs ->
+                    if (lhs.route.serviceType != rhs.route.serviceType && abs(lhs.walkMeters - rhs.walkMeters) < 150.0) {
+                        if (lhs.route.serviceType == "1") -1 else 1
+                    } else {
+                        lhs.walkMeters.compareTo(rhs.walkMeters)
+                    }
+                }
+                .take(maxLegCandidates)
+
+            val leg2List = leg2Map.values
+                .groupBy { "${it.route.routeNo.uppercase(Locale.US)}|${it.route.boundKMB ?: it.route.boundCTB ?: ""}" }
+                .values
+                .map { group ->
+                    group.reduce { a, b ->
+                        when {
+                            a.route.serviceType != b.route.serviceType -> if (a.route.serviceType == "1") a else b
+                            a.walkMeters <= b.walkMeters -> a
+                            else -> b
+                        }
+                    }
+                }
+                .sortedWith { lhs, rhs ->
+                    if (lhs.route.serviceType != rhs.route.serviceType && abs(lhs.walkMeters - rhs.walkMeters) < 150.0) {
+                        if (lhs.route.serviceType == "1") -1 else 1
+                    } else {
+                        lhs.walkMeters.compareTo(rhs.walkMeters)
+                    }
+                }
+                .take(maxLegCandidates)
 
             data class GridKey(val gx: Int, val gy: Int)
             fun gridKey(lat: Double, lng: Double) = GridKey(floor(lat / 0.0018).toInt(), floor(lng / 0.0019).toInt())
@@ -1052,6 +1097,8 @@ class BusIndexStore(
                                     secondRoute = node.leg2.route,
                                     transferAlightStop = t1Stop,
                                     transferBoardStop = node.stop,
+                                    secondKMBBoardStopID = if (node.leg2.co == BusOperator.KMB) node.stop.id else null,
+                                    secondCTBBoardStopID = if (node.leg2.co == BusOperator.CTB) node.stop.id else null,
                                     finalAlightStop = node.leg2.alightStop,
                                     transferWalkMeters = transferWalk,
                                     secondStopsBetween = stops2,
@@ -1063,7 +1110,75 @@ class BusIndexStore(
                 }
             }
 
-            bestByPair.values.sortedBy { it.first }.take(maxResults).map { it.second }
+            // Diversity-quota selection: max 2 slots per Leg-1 route and max 2 slots per Leg-2 route
+            // so peak-only routes never crowd out all-day trunk transfers.
+            val sortedAll = bestByPair.values.sortedBy { it.first }
+            val selected = mutableListOf<TransferRouteMatch>()
+            val leg1Counts = mutableMapOf<String, Int>()
+            val leg2Counts = mutableMapOf<String, Int>()
+            for ((_, match) in sortedAll) {
+                if (selected.size >= maxResults) break
+                val r1 = match.firstLeg.route.routeNo.uppercase(Locale.US)
+                val r2 = match.secondRoute.routeNo.uppercase(Locale.US)
+                if ((leg1Counts[r1] ?: 0) >= 2 || (leg2Counts[r2] ?: 0) >= 2) continue
+                leg1Counts[r1] = (leg1Counts[r1] ?: 0) + 1
+                leg2Counts[r2] = (leg2Counts[r2] ?: 0) + 1
+                selected.add(match)
+            }
+            selected
+        }
+    }
+
+    /// Finds ALL `serviceType` values for `(routeNo, bound)` passing BOTH `boardingStopID` and `alightingStopID`
+    /// (`seq(alight) > seq(board)`). If `alightingStopID` is null, returns all `serviceType`s serving `boardingStopID`.
+    fun serviceTypesServingSegment(
+        routeNo: String,
+        bound: String?,
+        boardingStopID: String,
+        alightingStopID: String?
+    ): List<String> {
+        if (!hasLocalIndex) return listOf("1")
+        return SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            val found = mutableListOf<String>()
+            val bStr = bound ?: ""
+            val cursor = if (alightingStopID != null) {
+                db.rawQuery(
+                    """
+                    SELECT DISTINCT r.service_type
+                    FROM routes r
+                    JOIN route_stops b ON b.route_key = r.route_key AND b.stop_id = ?
+                    JOIN route_stops a ON a.route_key = r.route_key AND a.co = b.co AND a.stop_id = ? AND a.seq > b.seq
+                    WHERE UPPER(r.route_no) = UPPER(?)
+                      AND (? = '' OR r.bound_kmb = ? OR r.bound_ctb = ?)
+                    """.trimIndent(),
+                    arrayOf(boardingStopID, alightingStopID, routeNo, bStr, bStr, bStr)
+                )
+            } else {
+                db.rawQuery(
+                    """
+                    SELECT DISTINCT r.service_type
+                    FROM routes r
+                    JOIN route_stops b ON b.route_key = r.route_key AND b.stop_id = ?
+                    WHERE UPPER(r.route_no) = UPPER(?)
+                      AND (? = '' OR r.bound_kmb = ? OR r.bound_ctb = ?)
+                    """.trimIndent(),
+                    arrayOf(boardingStopID, routeNo, bStr, bStr, bStr)
+                )
+            }
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val st = c.getString(0)
+                    if (!st.isNullOrEmpty() && !found.contains(st)) found.add(st)
+                }
+            }
+            if (found.isEmpty()) listOf("1")
+            else found.sortedWith { a, b ->
+                when {
+                    a == "1" && b != "1" -> -1
+                    b == "1" && a != "1" -> 1
+                    else -> a.compareTo(b)
+                }
+            }
         }
     }
 

@@ -305,7 +305,7 @@ fun NearbyBusScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 108.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item(key = "hk_hdr") {
@@ -471,7 +471,7 @@ private fun NearbyRowCard(
             )
             if (missedFirst != null) {
                 Text(
-                    text = "錯過 ${missedFirst.minutesFrom(nowMillis)}分",
+                    text = BusArrival.missedText(missedFirst.minutesFrom(nowMillis)),
                     color = tokens.textMuted,
                     fontSize = 10.sp,
                     textDecoration = TextDecoration.LineThrough,

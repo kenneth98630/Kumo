@@ -138,7 +138,7 @@ class KumoGlanceWidget : GlanceAppWidget() {
 @Composable
 private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, nowMillis: Long) {
     val destLabel = snapshot?.destination?.let { "${it.emoji} ${it.name}" } ?: "🏠 Kumo"
-    val top = snapshot?.candidates?.firstOrNull { it.arrivals.isNotEmpty() }
+    val top = snapshot?.candidates?.firstOrNull { it.arrivals.isNotEmpty() && !(it.transfer?.secondLegNoETA ?: false) }
 
     Column(
         modifier = GlanceModifier
@@ -222,7 +222,7 @@ private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, n
             )
             val farePart = top.formattedFare?.let { " · $it" } ?: ""
             val sub = when {
-                missedFirst != null -> "錯過${missedFirst.minutesFrom(nowMillis)}分 · 步行${top.walkToStopMinutes}分"
+                missedFirst != null -> "${BusArrival.missedText(missedFirst.minutesFrom(nowMillis), compact = true)} · 步行${top.walkToStopMinutes}分"
                 top.isFarPinned -> String.format(Locale.US, "距站 %.1f km%s", top.walkToStopMeters / 1000.0, farePart)
                 top.transfer != null -> "轉 ${top.transfer.secondRouteNo}$farePart"
                 else -> "步行${top.walkToStopMinutes}分$farePart"
@@ -287,7 +287,7 @@ private fun SmallWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, n
 @Composable
 private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, nowMillis: Long) {
     val destLabel = snapshot?.destination?.let { "${it.emoji} ${it.name}" } ?: "🏠 Kumo"
-    val candidates = snapshot?.candidates.orEmpty().filter { it.arrivals.isNotEmpty() }.take(3)
+    val candidates = snapshot?.candidates.orEmpty().filter { it.arrivals.isNotEmpty() && !(it.transfer?.secondLegNoETA ?: false) }.take(3)
 
     Column(
         modifier = GlanceModifier
@@ -376,7 +376,10 @@ private fun MediumWidgetContent(snapshot: RadarSnapshot?, colors: WidgetColors, 
                         val farePart = c.formattedFare?.let { " · $it" } ?: ""
                         val sub = when {
                             c.isTransferRelay -> "轉乘續程 · 步行${c.walkToStopMinutes}分$farePart"
-                            missedFirst != null -> "錯過${missedFirst.minutesFrom(nowMillis)}分 · 步行${c.walkToStopMinutes}分"
+                            missedFirst != null -> {
+                                val ml = BusArrival.missedText(missedFirst.minutesFrom(nowMillis))
+                                if (c.transfer != null) "$ml · 轉 ${c.transfer.secondRouteNo}" else "$ml · 步行${c.walkToStopMinutes}分"
+                            }
                             c.isFarPinned && c.transfer != null -> String.format(Locale.US, "轉 %s · 距站 %.1fkm%s", c.transfer.secondRouteNo, c.walkToStopMeters / 1000.0, farePart)
                             c.isFarPinned -> String.format(Locale.US, "常用 · 距站 %.1fkm%s", c.walkToStopMeters / 1000.0, farePart)
                             c.transfer != null -> "轉 ${c.transfer.secondRouteNo} (${c.transfer.transferStopName})$farePart"

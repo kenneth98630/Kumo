@@ -4,6 +4,7 @@ import com.transitapp.kumo.config.AppConstants
 import com.transitapp.kumo.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
@@ -11,6 +12,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
 import java.time.OffsetDateTime
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -22,10 +24,27 @@ class BusETAClient(private val prefsStore: AppPrefsStore) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun fetchArrivals(match: DirectRouteMatch): List<BusArrival> = coroutineScope {
+    fun extractFromKMBStopBatch(
+        batch: Map<String, List<BusArrival>>,
+        routeNo: String,
+        expectedBound: String?,
+        serviceTypes: List<String>
+    ): List<BusArrival> {
+        val upRoute = routeNo.uppercase(Locale.US)
+        val bound = expectedBound ?: ""
+        val types = if (serviceTypes.isEmpty()) listOf("1") else serviceTypes.distinct()
+        val collected = mutableListOf<BusArrival>()
+        for (st in types) {
+            batch["$upRoute|$bound|$st"]?.let { collected.addAll(it) }
+        }
+        return mergeAndDeduplicate(collected)
+    }
+
+    suspend fun fetchArrivals(match: DirectRouteMatch, serviceTypes: List<String> = emptyList()): List<BusArrival> = coroutineScope {
+        val kmbTypes = if (serviceTypes.isEmpty()) listOf(match.route.serviceType) else serviceTypes.distinct()
         val kmb = async {
             match.kmbBoardingStopID?.let {
-                fetchKMB(it, match.route.routeNo, match.route.serviceType, match.route.boundKMB)
+                fetchKMBMultiServiceTypes(it, match.route.routeNo, kmbTypes, match.route.boundKMB)
             } ?: emptyList()
         }
         val ctb = async {
@@ -36,14 +55,15 @@ class BusETAClient(private val prefsStore: AppPrefsStore) {
         mergeAndDeduplicate(kmb.await() + ctb.await())
     }
 
-    suspend fun fetchArrivals(pinned: PinnedRoute): List<BusArrival> = coroutineScope {
+    suspend fun fetchArrivals(pinned: PinnedRoute, serviceTypes: List<String> = emptyList()): List<BusArrival> = coroutineScope {
+        val kmbTypes = if (serviceTypes.isEmpty()) listOf(pinned.serviceType) else serviceTypes.distinct()
         val kmbStop = pinned.kmbBoardingStopID
             ?: if (pinned.operators.contains(BusOperator.KMB)) pinned.boardingStopID else null
         val ctbStop = pinned.ctbBoardingStopID
             ?: if (pinned.operators.contains(BusOperator.CTB) && !pinned.operators.contains(BusOperator.KMB)) pinned.boardingStopID else null
 
         val kmb = async {
-            kmbStop?.let { fetchKMB(it, pinned.routeNo, pinned.serviceType, pinned.boundKMB) } ?: emptyList()
+            kmbStop?.let { fetchKMBMultiServiceTypes(it, pinned.routeNo, kmbTypes, pinned.boundKMB) } ?: emptyList()
         }
         val ctb = async {
             ctbStop?.let { fetchCTB(it, pinned.routeNo, pinned.boundCTB) } ?: emptyList()
@@ -51,19 +71,50 @@ class BusETAClient(private val prefsStore: AppPrefsStore) {
         mergeAndDeduplicate(kmb.await() + ctb.await())
     }
 
-    suspend fun fetchArrivals(leg: PinnedTransferLeg): List<BusArrival> = coroutineScope {
+    suspend fun fetchArrivals(leg: PinnedTransferLeg, serviceTypes: List<String> = emptyList()): List<BusArrival> = coroutineScope {
+        val kmbTypes = if (serviceTypes.isEmpty()) listOf(leg.serviceType) else serviceTypes.distinct()
         val kmbStop = leg.kmbBoardingStopID
             ?: if (leg.operators.contains(BusOperator.KMB)) leg.boardingStopID else null
         val ctbStop = leg.ctbBoardingStopID
             ?: if (leg.operators.contains(BusOperator.CTB) && !leg.operators.contains(BusOperator.KMB)) leg.boardingStopID else null
 
         val kmb = async {
-            kmbStop?.let { fetchKMB(it, leg.routeNo, leg.serviceType, leg.boundKMB) } ?: emptyList()
+            kmbStop?.let { fetchKMBMultiServiceTypes(it, leg.routeNo, kmbTypes, leg.boundKMB) } ?: emptyList()
         }
         val ctb = async {
             ctbStop?.let { fetchCTB(it, leg.routeNo, leg.boundCTB) } ?: emptyList()
         }
         mergeAndDeduplicate(kmb.await() + ctb.await())
+    }
+
+    suspend fun fetchArrivalsForTransferSecondLeg(
+        route: BusRouteRecord,
+        kmbStopID: String?,
+        ctbStopID: String?,
+        serviceTypes: List<String> = emptyList()
+    ): List<BusArrival> = coroutineScope {
+        val kmbTypes = if (serviceTypes.isEmpty()) listOf(route.serviceType) else serviceTypes.distinct()
+        val kmb = async {
+            kmbStopID?.let { fetchKMBMultiServiceTypes(it, route.routeNo, kmbTypes, route.boundKMB) } ?: emptyList()
+        }
+        val ctb = async {
+            ctbStopID?.let { fetchCTB(it, route.routeNo, route.boundCTB) } ?: emptyList()
+        }
+        mergeAndDeduplicate(kmb.await() + ctb.await())
+    }
+
+    private suspend fun fetchKMBMultiServiceTypes(
+        stopID: String,
+        routeNo: String,
+        serviceTypes: List<String>,
+        expectedBound: String?
+    ): List<BusArrival> = coroutineScope {
+        if (serviceTypes.size <= 1) {
+            return@coroutineScope fetchKMB(stopID, routeNo, serviceTypes.firstOrNull() ?: "1", expectedBound)
+        }
+        serviceTypes.take(4).map { st ->
+            async { fetchKMB(stopID, routeNo, st, expectedBound) }
+        }.awaitAll().flatten()
     }
 
     private suspend fun fetchKMB(
@@ -185,7 +236,7 @@ class BusETAClient(private val prefsStore: AppPrefsStore) {
                     val etaMillis = parseIsoMillis(etaStr) ?: continue
                     if (etaMillis - nowMillis < -60_000L) continue
                     val rmk = (obj["rmk_tc"] as? JsonPrimitive)?.contentOrNull ?: ""
-                    val key = "$route|$dir|$st"
+                    val key = "${route.uppercase(Locale.US)}|$dir|$st"
                     grouped.getOrPut(key) { mutableListOf() }.add(
                         BusArrival(BusOperator.KMB, etaMillis, rmk)
                     )
