@@ -321,13 +321,10 @@ struct HomeRadarView: View {
                     footerStatusLine(snapshot: snapshot)
                         .padding(.top, 10)
                         .padding(.bottom, 8)
-
-                    // Guaranteed bottom clearance so the last card (including expanded hidden routes)
-                    // is NEVER covered by the floating "通勤 / 附近" switcher capsule.
-                    Color.clear.frame(height: 88)
                 }
                 .padding(.horizontal, metrics.horizontalPadding)
                 .padding(.top, 8)
+                .padding(.bottom, 120)
                 .readableContentColumn()
                 .animation(
                     reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86),

@@ -7,10 +7,36 @@ final class BusETAClient {
 
     private init() {
         let config = URLSessionConfiguration.default
+        #if WIDGET_EXTENSION
+        config.timeoutIntervalForRequest = 3.5
+        config.timeoutIntervalForResource = 6.0
+        #else
         config.timeoutIntervalForRequest = 6.0
         config.timeoutIntervalForResource = 10.0
+        #endif
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.session = URLSession(configuration: config)
+    }
+
+    /// Extracts merged KMB arrivals for `(routeNo, expectedBound, serviceTypes)` from an already-fetched
+    /// `GET /v1/transport/kmb/stop-eta/{stop_id}` batch dictionary (zero extra network calls).
+    func extractFromKMBStopBatch(
+        _ batch: [String: [BusArrival]],
+        routeNo: String,
+        expectedBound: String?,
+        serviceTypes: [String]
+    ) -> [BusArrival] {
+        let upRoute = routeNo.uppercased()
+        let bound = expectedBound ?? ""
+        let types = serviceTypes.isEmpty ? ["1"] : Array(Set(serviceTypes))
+        var collected: [BusArrival] = []
+        for st in types {
+            let key = "\(upRoute)|\(bound)|\(st)"
+            if let list = batch[key] {
+                collected.append(contentsOf: list)
+            }
+        }
+        return mergeAndDeduplicate(collected)
     }
 
     /// Batch-fetches ALL KMB/LWB route ETAs for a single stop in 1 HTTP call.

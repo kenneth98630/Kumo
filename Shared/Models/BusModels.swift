@@ -675,6 +675,8 @@ struct RadarSnapshot: Codable, Equatable {
     let indexVersion: String?
     let distantPinnedCount: Int
     let hiddenNoETACandidates: [RadarCandidate]
+    let queriedRouteCount: Int
+    let liveRouteCount: Int
 
     init(
         updatedAt: Date,
@@ -686,7 +688,9 @@ struct RadarSnapshot: Codable, Equatable {
         statusMessage: String?,
         indexVersion: String?,
         distantPinnedCount: Int = 0,
-        hiddenNoETACandidates: [RadarCandidate] = []
+        hiddenNoETACandidates: [RadarCandidate] = [],
+        queriedRouteCount: Int = 0,
+        liveRouteCount: Int = 0
     ) {
         self.updatedAt = updatedAt
         self.userLocation = userLocation
@@ -698,12 +702,14 @@ struct RadarSnapshot: Codable, Equatable {
         self.indexVersion = indexVersion
         self.distantPinnedCount = distantPinnedCount
         self.hiddenNoETACandidates = hiddenNoETACandidates
+        self.queriedRouteCount = queriedRouteCount
+        self.liveRouteCount = liveRouteCount
     }
 
     private enum CodingKeys: String, CodingKey {
         case updatedAt, userLocation, usedCachedLocation, destination
         case isAutoSelectedDestination, candidates, statusMessage, indexVersion
-        case distantPinnedCount, hiddenNoETACandidates
+        case distantPinnedCount, hiddenNoETACandidates, queriedRouteCount, liveRouteCount
     }
 
     init(from decoder: Decoder) throws {
@@ -718,6 +724,8 @@ struct RadarSnapshot: Codable, Equatable {
         indexVersion = try c.decodeIfPresent(String.self, forKey: .indexVersion)
         distantPinnedCount = try c.decodeIfPresent(Int.self, forKey: .distantPinnedCount) ?? 0
         hiddenNoETACandidates = try c.decodeIfPresent([RadarCandidate].self, forKey: .hiddenNoETACandidates) ?? []
+        queriedRouteCount = try c.decodeIfPresent(Int.self, forKey: .queriedRouteCount) ?? 0
+        liveRouteCount = try c.decodeIfPresent(Int.self, forKey: .liveRouteCount) ?? 0
     }
 
     var distanceToDestinationKm: Double? {

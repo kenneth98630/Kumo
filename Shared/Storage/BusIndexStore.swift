@@ -1712,12 +1712,10 @@ final class BusIndexStore {
         guard !leg1ByRouteCo.isEmpty, !leg2ByRouteCo.isEmpty else { return [] }
 
         // Deduplicate by (routeNo, bound) preferring serviceType == "1" so special morning branches
-        // never crowd out all-day trunk lines (e.g. 961, 788) from the transfer candidate pool!
-        #if WIDGET_EXTENSION
-        let maxLegCandidates = 24
-        #else
+        // never crowd out all-day trunk lines (e.g. 961, 788).
+        // Use identical cap (45) in BOTH Main App and Widget Extension (~200KB RAM, well under 30MB)
+        // so Widget never drops main-road trunk lines that Main App finds!
         let maxLegCandidates = 45
-        #endif
 
         func preferBetterLeg1(_ a: Leg1Board, _ b: Leg1Board) -> Leg1Board {
             if a.route.serviceType != b.route.serviceType {

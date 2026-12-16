@@ -104,7 +104,12 @@ struct RadarTimelineProvider: AppIntentTimelineProvider {
 
         let fresh = await RadarEngine.shared.refreshSnapshot(source: "Widget")
         let tickBase = Date()
-        let freshDiagTag = AppGroupStore.shared.widgetDiagnosticTag(syncStatus: syncStatus, dbReady: true)
+        let freshDiagTag = AppGroupStore.shared.widgetDiagnosticTag(
+            syncStatus: syncStatus,
+            dbReady: true,
+            queriedCount: fresh.queriedRouteCount,
+            liveCount: fresh.liveRouteCount
+        )
 
         // Emit 1-minute countdown ticks for the next 15 minutes using the fetched ETAs
         var entries: [RadarWidgetEntry] = []

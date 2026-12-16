@@ -225,9 +225,11 @@ final class RadarEngine {
                 destination: destination,
                 isAutoSelectedDestination: resolvedDest.isAuto,
                 candidates: [],
-                statusMessage: "附近 \(Int(prefs.walkRadiusMeters))m 暫無直達或 1 次轉乘巴士前往「\(destination.name)」",
+                statusMessage: "附近 \(Int(searchRadius))m 暫無直達或轉乘路線",
                 indexVersion: indexMeta?.version,
-                distantPinnedCount: distantPinnedCount
+                distantPinnedCount: distantPinnedCount,
+                queriedRouteCount: 0,
+                liveRouteCount: 0
             )
             store.saveSnapshot(snap, source: source)
             return snap
@@ -265,7 +267,29 @@ final class RadarEngine {
             }
             .prefix(16)
 
-        // Fetch Pinned + Direct + 1-Transfer ETAs concurrently
+        // Pre-fetch KMB stop-eta batches ONCE per unique KMB boarding stop across all direct + transfer Leg-1 candidates!
+        // E.g. at On Ting Estate, 1 HTTP call instantly filters out dead 260B/259S/960B and avoids wasting Leg-2 requests.
+        let uniqueKMBBoardStops = Array(Set(
+            shortlistedDirect.compactMap(\.kmbBoardingStopID) +
+            dedupedTransferMatches.compactMap(\.firstLeg.kmbBoardingStopID)
+        ))
+        var kmbBatchesByStop: [String: [String: [BusArrival]]] = [:]
+        if !uniqueKMBBoardStops.isEmpty {
+            await withTaskGroup(of: (String, [String: [BusArrival]]).self) { group in
+                for sid in uniqueKMBBoardStops {
+                    group.addTask {
+                        let batch = await self.etaClient.fetchKMBStopETABatch(stopID: sid)
+                        return (sid, batch)
+                    }
+                }
+                for await (sid, batch) in group {
+                    kmbBatchesByStop[sid] = batch
+                }
+            }
+        }
+        let kmbBatchSnapshot = kmbBatchesByStop
+
+        // Fetch Pinned + Direct + 1-Transfer ETAs concurrently (reusing pre-fetched KMB stop batches!)
         async let pinnedTask = fetchPinnedCandidates(
             activePinned,
             userPoint: userPoint,
@@ -278,7 +302,25 @@ final class RadarEngine {
         async let radarTask: [RadarCandidate] = withTaskGroup(of: RadarCandidate?.self) { group in
             for match in shortlistedDirect {
                 group.addTask {
-                    let arrivals = await self.etaClient.fetchArrivals(for: match)
+                    var combinedETAs: [BusArrival] = []
+                    if let ksid = match.kmbBoardingStopID, let stopBatch = kmbBatchSnapshot[ksid] {
+                        let kmbList = self.etaClient.extractFromKMBStopBatch(
+                            stopBatch,
+                            routeNo: match.route.routeNo,
+                            expectedBound: match.route.boundKMB,
+                            serviceTypes: [match.route.serviceType]
+                        )
+                        combinedETAs.append(contentsOf: kmbList)
+                    }
+                    if let csid = match.ctbBoardingStopID {
+                        let ctbList = await self.etaClient.fetchCTBArrivals(
+                            stopID: csid,
+                            routeNo: match.route.routeNo,
+                            expectedBound: match.route.boundCTB
+                        )
+                        combinedETAs.append(contentsOf: ctbList)
+                    }
+                    let arrivals = self.etaClient.mergeArrivals(combinedETAs)
                     let walkTo = userPoint.distanceMeters(to: match.boardingStop.point)
                     let walkFrom = destination.coordinate.distanceMeters(to: match.alightingStop.point)
                     let rideMins = BusRouteFilter.estimatedRideMinutes(
@@ -323,9 +365,27 @@ final class RadarEngine {
                         boardingStopID: tMatch.firstLeg.boardingStop.id,
                         alightingStopID: tMatch.transferAlightStop.id
                     )
-                    let arrivals = await self.etaClient.fetchArrivals(for: tMatch.firstLeg, serviceTypes: leg1Types)
 
-                    // Strictly verify Leg 2 live ETA at the transfer stop whenever Leg 1 has live departures!
+                    var leg1Raw: [BusArrival] = []
+                    if let ksid = tMatch.firstLeg.kmbBoardingStopID, let stopBatch = kmbBatchSnapshot[ksid] {
+                        leg1Raw.append(contentsOf: self.etaClient.extractFromKMBStopBatch(
+                            stopBatch,
+                            routeNo: tMatch.firstLeg.route.routeNo,
+                            expectedBound: tMatch.firstLeg.route.boundKMB,
+                            serviceTypes: leg1Types
+                        ))
+                    }
+                    if let csid = tMatch.firstLeg.ctbBoardingStopID {
+                        let ctbList = await self.etaClient.fetchCTBArrivals(
+                            stopID: csid,
+                            routeNo: tMatch.firstLeg.route.routeNo,
+                            expectedBound: tMatch.firstLeg.route.boundCTB
+                        )
+                        leg1Raw.append(contentsOf: ctbList)
+                    }
+                    let arrivals = self.etaClient.mergeArrivals(leg1Raw)
+
+                    // Strictly verify Leg 2 live ETA ONLY when Leg 1 actually has live departures!
                     let leg2Arrivals: [BusArrival]
                     if !arrivals.isEmpty {
                         let leg2Bound = tMatch.secondRoute.boundKMB ?? tMatch.secondRoute.boundCTB
@@ -433,11 +493,15 @@ final class RadarEngine {
 
         // Pinned routes ALWAYS go first (with no-ETA pinned routes placed at the bottom of the pinned block)
         let combined = pinnedCandidates + prunedActiveRadar
+        let queriedCount = shortlistedDirect.count + dedupedTransferMatches.count
+        let liveCount = combined.filter { !$0.arrivals.isEmpty && !($0.transfer?.secondLegNoETA ?? false) }.count
 
-        let hasAnyActiveETA = combined.contains { !$0.arrivals.isEmpty }
+        let allKMBBatchesEmpty = !uniqueKMBBoardStops.isEmpty && kmbBatchSnapshot.values.allSatisfy(\.isEmpty)
         let statusMsg: String?
-        if !hasAnyActiveETA && (!combined.isEmpty || !hiddenNoETARadar.isEmpty) {
-            statusMsg = "附近暫無實時班次（可能已收車或尾班車已過）"
+        if liveCount == 0 && queriedCount > 0 {
+            statusMsg = allKMBBatchesEmpty
+                ? "實時班次載入逾時，點右上角重試"
+                : "附近路線目前暫無實時班次"
         } else if usedCached {
             statusMsg = "使用上次位置 · 點右上刷新"
         } else {
@@ -454,7 +518,9 @@ final class RadarEngine {
             statusMessage: statusMsg,
             indexVersion: indexMeta?.version,
             distantPinnedCount: distantPinnedCount,
-            hiddenNoETACandidates: hiddenNoETARadar
+            hiddenNoETACandidates: hiddenNoETARadar,
+            queriedRouteCount: queriedCount,
+            liveRouteCount: liveCount
         )
         store.saveSnapshot(snapshot, source: source)
         return snapshot

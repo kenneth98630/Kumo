@@ -602,6 +602,189 @@ final class KumoCoreTests: XCTestCase {
         XCTAssertEqual(BusArrival.missedText(minutes: 3), "前3分趕不上")
     }
 
+    // MARK: - 13. KUMO2 Coordinate Fidelity (< 0.00002) (v0.8.2)
+    func testKumo2LatLngAccuracyUnder000002() {
+        let onTingLat = 22.387123
+        let onTingLng = 113.975678
+        let chaiWanLat = 22.264389
+        let chaiWanLng = 114.236912
+
+        let home = SavedDestination(
+            name: "家",
+            icon: "house.fill",
+            coordinate: GeoPoint(latitude: onTingLat, longitude: onTingLng),
+            isHome: true
+        )
+        let school = SavedDestination(
+            name: "學校",
+            icon: "graduationcap.fill",
+            coordinate: GeoPoint(latitude: chaiWanLat, longitude: chaiWanLng),
+            isHome: false
+        )
+        var prefs = UserPreferences()
+        prefs.activeDestinationID = school.id
+
+        guard let encoded = WidgetSyncCode.encode(
+            destinations: [home, school],
+            pinnedRoutes: [],
+            preferences: prefs,
+            timestamp: 1_700_005_000
+        ) else {
+            XCTFail("KUMO2 encode failed")
+            return
+        }
+
+        let decoded = WidgetSyncCode.decode(encoded)
+        XCTAssertNotNil(decoded)
+        XCTAssertEqual(decoded?.d.count, 2)
+
+        let decodedHome = decoded?.d.first(where: { $0.id == home.id })
+        let decodedSchool = decoded?.d.first(where: { $0.id == school.id })
+        XCTAssertNotNil(decodedHome)
+        XCTAssertNotNil(decodedSchool)
+
+        // Ensure non-zero, unswapped, and within 0.00002 degrees (~2m)
+        XCTAssertGreaterThan(decodedHome!.coordinate.latitude, 22.0)
+        XCTAssertGreaterThan(decodedHome!.coordinate.longitude, 113.0)
+        XCTAssertLessThan(abs(decodedHome!.coordinate.latitude - onTingLat), 0.00002)
+        XCTAssertLessThan(abs(decodedHome!.coordinate.longitude - onTingLng), 0.00002)
+
+        XCTAssertGreaterThan(decodedSchool!.coordinate.latitude, 22.0)
+        XCTAssertGreaterThan(decodedSchool!.coordinate.longitude, 114.0)
+        XCTAssertLessThan(abs(decodedSchool!.coordinate.latitude - chaiWanLat), 0.00002)
+        XCTAssertLessThan(abs(decodedSchool!.coordinate.longitude - chaiWanLng), 0.00002)
+    }
+
+    // MARK: - 14. KMB Stop-ETA Batch Pre-Filter Across 18 Candidates Hits 961->788 (v0.8.2)
+    func testKMBStopBatchPreFilterHits961To788Among18Candidates() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Simulated single KMB `stop-eta` batch response for On Ting Estate:
+        // Only 961 (O, serviceType 1) has live midday departures; 12 peak-only routes have none.
+        let onTingBatch: [String: [BusArrival]] = [
+            "961|O|1": [
+                BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(18 * 60), remark: ""),
+                BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(38 * 60), remark: "")
+            ]
+        ]
+
+        let deadPeakLeg1Routes = [
+            "260B", "259S", "960B", "960C", "960P", "960S",
+            "961P", "258S", "259C", "260C", "261P", "267X"
+        ]
+        var candidates: [RadarCandidate] = []
+        var leg2RequestsSimulated = 0
+
+        // 12 dead peak-only transfer candidates: pre-filter yields empty Leg-1 -> zero Leg-2 fetches
+        for (idx, deadRoute) in deadPeakLeg1Routes.enumerated() {
+            let leg1Arrivals = BusETAClient.shared.extractFromKMBStopBatch(
+                onTingBatch,
+                routeNo: deadRoute,
+                expectedBound: "O",
+                serviceTypes: ["1"]
+            )
+            XCTAssertTrue(leg1Arrivals.isEmpty, "\(deadRoute) should be pre-filtered out")
+            if !leg1Arrivals.isEmpty {
+                leg2RequestsSimulated += 1
+            }
+            candidates.append(
+                makeCandidate(
+                    routeNo: deadRoute,
+                    walkMeters: 150 + Double(idx * 5),
+                    rideMinutes: 55,
+                    stopsBetween: 14,
+                    fare: 28.0,
+                    transfer: TransferLegInfo(
+                        secondRouteNo: "118P",
+                        secondOperatorKind: .ctb,
+                        transferStopName: "海底隧道轉車站",
+                        transferWalkMeters: 40,
+                        secondStopsBetween: 5,
+                        secondArrivals: [],
+                        secondLegNoETA: false
+                    ),
+                    arrivals: leg1Arrivals
+                )
+            )
+        }
+
+        // 5 additional candidates where Leg 2 is midday-inactive (e.g. 60X -> 118P)
+        for idx in 0..<5 {
+            candidates.append(
+                makeCandidate(
+                    routeNo: "60X",
+                    walkMeters: 220 + Double(idx * 10),
+                    rideMinutes: 56,
+                    stopsBetween: 16,
+                    fare: 29.0,
+                    transfer: TransferLegInfo(
+                        secondRouteNo: "118P",
+                        secondOperatorKind: .ctb,
+                        transferStopName: "紅隧口",
+                        transferWalkMeters: 45,
+                        secondStopsBetween: 6,
+                        secondArrivals: [],
+                        secondLegNoETA: true
+                    ),
+                    boundKey: "O-\(idx)",
+                    arrivals: [BusArrival(busOperator: .kmb, etaDate: now.addingTimeInterval(6 * 60), remark: "")]
+                )
+            )
+        }
+
+        // Candidate #18: live 961 -> 788
+        let live961Arrivals = BusETAClient.shared.extractFromKMBStopBatch(
+            onTingBatch,
+            routeNo: "961",
+            expectedBound: "O",
+            serviceTypes: ["1", "2"]
+        )
+        XCTAssertEqual(live961Arrivals.count, 2)
+        if !live961Arrivals.isEmpty {
+            leg2RequestsSimulated += 1
+        }
+        candidates.append(
+            makeCandidate(
+                routeNo: "961",
+                walkMeters: 180,
+                rideMinutes: 55,
+                stopsBetween: 16,
+                fare: 32.7,
+                transfer: TransferLegInfo(
+                    secondRouteNo: "788",
+                    secondOperatorKind: .ctb,
+                    transferStopName: "怡和大廈",
+                    transferWalkMeters: 30,
+                    secondStopsBetween: 6,
+                    secondArrivals: [
+                        BusArrival(busOperator: .ctb, etaDate: now.addingTimeInterval(7 * 60), remark: ""),
+                        BusArrival(busOperator: .ctb, etaDate: now.addingTimeInterval(19 * 60), remark: "")
+                    ],
+                    secondLegNoETA: false
+                ),
+                arrivals: live961Arrivals
+            )
+        )
+
+        XCTAssertEqual(candidates.count, 18)
+        XCTAssertEqual(leg2RequestsSimulated, 1, "Only 961 should trigger a Leg-2 ETA fetch")
+
+        let split = RadarEngine.partitionLiveAndNoETACandidates(candidates)
+        XCTAssertEqual(split.live.map(\.routeNo), ["961"])
+        XCTAssertEqual(split.hidden.count, 17)
+
+        let finalResults = RadarEngine.applySanityPruning(
+            split.live,
+            isAirportTrip: false,
+            sortMode: .fastest,
+            sortStrategy: .fastestHome,
+            at: now
+        )
+        XCTAssertEqual(finalResults.count, 1)
+        XCTAssertEqual(finalResults.first?.routeNo, "961")
+        XCTAssertEqual(finalResults.first?.transfer?.secondRouteNo, "788")
+    }
+
     // MARK: - Helper
     private func makeCandidate(
         routeNo: String = "968",

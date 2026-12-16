@@ -26,6 +26,7 @@ final class AppGroupStore {
         static let lastLocation = "radar.lastLocation.v1"
         static let diagnostics = "radar.diagnostics.v1"
         static let lastSyncCodeHash = "radar.lastSyncCodeHash.v1"
+        static let lastSyncCodeVersion = "radar.lastSyncCodeVersion.v1"
     }
 
     private enum Files {
@@ -85,8 +86,13 @@ final class AppGroupStore {
         }
     }
 
-    /// Compact 1-line diagnostic tail for Widget empty states (e.g. `G:4K89 · C:OK · D:2`)
-    func widgetDiagnosticTag(syncStatus: SyncCodeApplyResult? = nil, dbReady: Bool = true) -> String {
+    /// Compact 1-line diagnostic tail for Widget empty states (e.g. `G:eradar · C:NIL · D:2 · K2 · Q:13/0`)
+    func widgetDiagnosticTag(
+        syncStatus: SyncCodeApplyResult? = nil,
+        dbReady: Bool = true,
+        queriedCount: Int? = nil,
+        liveCount: Int? = nil
+    ) -> String {
         var parts: [String] = []
         if syncStatus == .invalid {
             parts.append("CODE:ERR")
@@ -100,6 +106,12 @@ final class AppGroupStore {
         parts.append("G:\(tail)")
         parts.append("C:\(cFlag)")
         parts.append("D:\(dCount)")
+        if let ver = defaults.string(forKey: Keys.lastSyncCodeVersion), !ver.isEmpty {
+            parts.append(ver)
+        }
+        if let q = queriedCount, let l = liveCount {
+            parts.append("Q:\(q)/\(l)")
+        }
         return parts.joined(separator: " · ")
     }
 
@@ -152,6 +164,7 @@ final class AppGroupStore {
         savePreferences(prefs, source: "SyncCode")
 
         defaults.set(hash, forKey: Keys.lastSyncCodeHash)
+        defaults.set(extracted.canonicalCode.hasPrefix(WidgetSyncCode.v2Prefix) ? "K2" : "K1", forKey: Keys.lastSyncCodeVersion)
         return .applied
     }
 
